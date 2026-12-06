@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite unitaria completa más reciente: **43/43 aprobados**. Build Release
+- Suite unitaria completa más reciente: **60/60 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado tras la última corrección.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
@@ -297,6 +297,7 @@ evidencia y ejecutar los tests si se sustituye el fixture.
 
 ### 2026-12-06 — Regiones táctiles aprobadas en pruebas programáticas
 
+- Commit: `a1ee7fb`.
 - Partición por puntos medios de filas/teclas, sin invadir la tira E2EE.
   `hitTest` y `point(inside:)` usan el mismo propietario. La barra
   espaciadora no expande su zona por encima de sus vecinos.
@@ -328,7 +329,111 @@ xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
   ios-securechat/SecureChatKeyboard/KeyboardExtension/Keyboard/KeyboardView.swift \
   ios-securechat/SecureChatKeyboard/KeyboardExtension/Shared/Util/KeyboardHitRegions.swift \
+  ios-securechat/SecureChatKeyboard/KeyboardExtension/Shared/Util/KeyboardPressState.swift \
   ios-securechat/Tools/KeyboardHitTestProbe.swift \
   -o "$ROOT/keyboard-hit-test-probe"
 xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test-probe"
 ```
+
+### 2026-12-06 — Confirmación y cancelación en preparación
+
+- Trabajador implementando una confirmación por dedo, deslizamiento entre
+  teclas de texto y acentos sin insertar previamente la base.
+  Política de rollover: otro dedo de texto confirma una vez la selección
+  pendiente anterior; el posterior `up` del dedo consumido no la repite.
+- En paralelo, preparados callbacks para cancelar al cambiar entre campos
+  internos, cambiar `documentIdentifier` o desaparecer el teclado.
+  No se cancela por cualquier notificación de texto: las propias
+  inserciones también pueden generarlas.
+- `Tools/KeyboardControllerProbe.swift` ejecutó el controlador real con
+  backend, vistas y proxy sintéticos: ruta ciphertext→host, rechazo de
+  insert/delete/newline antiguos, cambios de documento y desaparición.
+  El harness suministra `UIInputView`; no utiliza una cuenta ni host reales.
+- El probe compilado para iOS 18.5 avisa de `traitCollectionDidChange`
+  deprecado desde iOS 17. El proyecto conserva iOS 16; no se ha cambiado
+  esa API preexistente en este incremento.
+- Detectado al revisar: la antigua “eliminación de palabra” hacía tres
+  callbacks seguidos. Tras cancelar en el primero, los siguientes podían
+  actuar sobre el nuevo documento. Debe quedar un solo borrado por paso
+  y comprobarse que un display link invalidado no vuelve a despachar.
+- **Sin aprobación/commit todavía:** faltan entrega/revisión de 2b,
+  ejecutar los nuevos tests de destinos y repetir suite/build integrados.
+
+### 2026-12-06 — Pruebas integradas de pulsaciones, revisión final pendiente
+
+- Entrega 2b recibida: estado por dedo, texto al levantar/rollover,
+  deslizamiento y acentos; popup contenido dentro del teclado.
+- Borrado pasa a un hold identificado, armado antes de llamar al delegado.
+  Una cancelación reentrante elimina tanto el hold como el display link.
+  Se emite una sola eliminación por tick, sin lotes de tres callbacks.
+- Todavía conserva la espera nominal anterior de **0,65 s**. Reducirla a
+  una sola espera de 0,4 s será un cambio separado, no una mejora medida.
+- Ejecución propia del target unitario: **60 aprobados, 0 fallos**
+  (35 previos + 8 geometría + 15 estado de pulsaciones/borrado + 2 destinos).
+- Repetidos ambos probes del trabajador: **493.560 puntos UIKit** y
+  confirmación/acentos/casing/timers/rollover/borrado, ambos aprobados.
+- Ampliado `KeyboardControllerProbe.swift` para compilar **controlador y
+  teclado reales juntos**. Solo backend, tira y proxy son dobles de prueba.
+  A→B antes de down y durante repeat: cero borrados en B por el gesto
+  anterior, incluidos ticks y links obsoletos; un hold nuevo sí funciona.
+  También comprueba destinos internos, desaparición y notificaciones
+  propias sin perder la pulsación pendiente. **PASS**.
+- Release genérico sin firma: **BUILD SUCCEEDED**. Ambas carpetas `Shared`
+  y ambas tiras idénticas; `git diff --check` correcto.
+- **Pendiente:** revisión final independiente antes de commits. Estos
+  probes no prueban entrega física de `UITouch`, VoiceOver, un host real
+  ni cadencia/latencia medida. La fase 2 sigue abierta.
+
+### 2026-12-06 — Revisión bloquea la continuación de un lote cancelado
+
+- La revisión encontró otra continuación, ahora en `touchesBegan`:
+  si dos dedos llegan en el mismo set y el primero cancela por A→B,
+  el bucle podía registrar el segundo después de cancelar y actuar en B.
+  Los probes anteriores llamaban a los handlers de uno en uno.
+- Corrección solicitada: generación de cancelación para abandonar el
+  resto del lote; router común de muestras (ID, punto, tiempo) utilizado
+  tanto por `UITouch` real como por el probe, sin fabricar touches.
+- Regresión requerida: lote de varios IDs, cancelación reentrante en el
+  primero, cero rearmados/emisiones posteriores del mismo lote; un lote
+  nuevo sí funciona. Cubrir tanto Delete como rollover de texto.
+- **2b no aprobado.** Los 60 tests y Release anteriores no certifican esta
+  corrección pendiente. Repetir pruebas/probes/build después de revisarla.
+
+### 2026-12-06 — Revisión cerrada; base de estado aprobada
+
+- Corregida la continuación por generación compartida de evento.
+  `touchesBegan` registra `UIEvent.timestamp` antes de despachar tanto texto
+  como especiales. Cancelar invalida iteraciones y sublotes de otras
+  teclas del mismo evento; un timestamp posterior permite un gesto nuevo.
+- Revisor independiente re-derivó Delete+Delete, Delete→Text entre teclas,
+  rollover y especiales: **aprobado, sin otro bloqueante**.
+- Verificación propia final posterior a la corrección:
+  **60/60 tests**, tres probes aprobados y **BUILD SUCCEEDED** Release.
+  Paridad de copias y `git diff --check` correctos.
+- Primer commit de este checkpoint: solo `KeyboardPressState`,
+  `KeyboardDeleteRepeatState` y sus **15 tests**. La integración UIKit y
+  la cancelación del controlador se guardarán juntas a continuación:
+  pasar a confirmación al levantar sin cancelar cambios de destino sería
+  un estado intermedio inseguro.
+- Sin cambios de protocolo/PQXDH ni wire format. Siguen pendientes
+  validación física/VoiceOver y trabajo E2EE fuera del hilo UI.
+
+### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
+
+- No mover únicamente `reloadAccount` o `encrypt` a una cola global:
+  también listas, celdas, logs, app y resets acceden al manager mutable.
+- Usar un propietario serial por proceso y snapshots de valores para UI;
+  ninguna vista debe recibir stores, records ni el manager.
+  Migrar todos los consumidores juntos antes de activar concurrencia.
+- Primero añadir tickets de entrega en main: documento, generación de
+  visibilidad y revisiones de borrador/contexto. Cubrir A→B→A, doble toque,
+  edición durante cifrado y cambio del portapapeles.
+- Cancelar una entrega obsoleta no deshace el ratchet ni permite reintentar
+  automáticamente. Una finalización vieja no borra el borrador nuevo ni
+  inserta en otro destino.
+- Bloquear mutaciones si la cuenta está indisponible, también en backend,
+  no solo deshabilitando botones. Teclas y edición deben seguir activas.
+- La cola será intraproceso, **no** una solución de coordinación App Group
+  entre app/extensión. Propagación de errores de persistencia sigue abierta.
+- No ejecutar `E2EProtocolTest.swift` como prueba aislada: usa el singleton
+  real y puede cifrar para contactos existentes pese a su comentario.
