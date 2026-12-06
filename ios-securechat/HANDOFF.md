@@ -37,9 +37,9 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite del último checkpoint validado: **80/80 aprobados**. Build Release
-  para dispositivo sin firma repetido y aprobado. Esta evidencia no cubre
-  los cambios del propietario serial todavía en desarrollo.
+- Suite del último checkpoint validado: **94/94 aprobados**. Build Release
+  para dispositivo sin firma repetido y aprobado. Base del propietario
+  serial validada; los consumidores UI todavía siguen síncronos.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
   conexión de recarga aprobada tras corregir los hallazgos de revisión.
@@ -556,6 +556,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Guard PQ aprobado; propietario bloqueado por revisión
 
+- Guard mixed y sus tests: commit `9bcf18c`.
 - `decrypt` rechaza un envelope mixto si falla su actualización de claves.
   Dos regresiones con managers reales y almacenamiento desechable:
   Kyber ausente/firma inválida no cambian historial ni consumen el
@@ -592,7 +593,29 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
   conservar el borrador ante fallos y no repetir automáticamente cifrado.
   `changeCount` no convierte la limpieza diferida del clipboard en atómica.
 
-### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
+### 2026-12-06 — Propietario serial y firmas aprobados, sin activación UI
+
+- Cerrado el bloqueo de la revisión: el validador común parsea identidad,
+  preclave EC firmada y Kyber; verifica ambas firmas sobre las claves
+  públicas serializadas. Excepción y `false` se rechazan explícitamente.
+- Se comprueba antes de codificar salida, presentar un invite desconocido
+  o añadir un contacto. Sin procesamiento extra del bundle ni mutación
+  criptográfica durante la validación. Kyber ID `0` continúa válido.
+- Nuevas regresiones: records persistidos con firmas alteradas, firmas de
+  longitud incorrecta, claves malformadas y almacenamiento sin cambios al
+  rechazarlas. Firmas válidas con ciphertext inválido siguen devolviendo
+  el snapshot de los cambios parciales, sin fingir rollback.
+- Revisión independiente final aprobada. Verificación propia final:
+  **94/94 tests** (80 previos + 14 del propietario/backend) y
+  **BUILD SUCCEEDED** Release sin firma; copias idénticas y diff correcto.
+- **Todavía no activa background productivo.** La UI no llama al servicio;
+  falta migrar carga, acciones, listas/celdas, app y resets, y cerrar el
+  singleton raw antes de activar todas las rutas.
+- Próximo incremento: migración completa con validación posterior al
+  proxy, caché neutral separada y pruebas de clipboard/reentrancia. El
+  diagnóstico aislado también debe salir de main. Fase 3 no iniciada.
+
+### Plan verificado para sacar E2EE del hilo UI (activación pendiente)
 
 - No mover únicamente `reloadAccount` o `encrypt` a una cola global:
   también listas, celdas, logs, app y resets acceden al manager mutable.
