@@ -1,4 +1,5 @@
 import Testing
+import XCTest
 @testable import SecureChatKeyboard
 
 struct E2EProtocolDiagnosticTests {
@@ -21,5 +22,23 @@ struct E2EProtocolDiagnosticTests {
             #expect(checked.map(String.init) == expected.map { "PASS: \($0)" })
             #expect(result.log.hasSuffix("=== ALL CHECKS PASSED ==="))
         }
+    }
+}
+
+@MainActor
+final class E2EProtocolDiagnosticAsyncTests: XCTestCase {
+    func testBackgroundDiagnosticCompletesOnceOnMain() async {
+        let completed = expectation(description: "Diagnostic returned to main")
+        completed.assertForOverFulfill = true
+        var delivered = false
+        E2EProtocolTest.runAsync { result in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertTrue(result.passed, result.log)
+            delivered = true
+            completed.fulfill()
+        }
+        XCTAssertFalse(delivered, "The UI caller must not run the diagnostic inline")
+        await fulfillment(of: [completed], timeout: 10)
+        XCTAssertTrue(delivered)
     }
 }

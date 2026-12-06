@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite del último checkpoint validado: **94/94 aprobados**. Build Release
+- Suite del último checkpoint validado: **95/95 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado. Base del propietario
   serial validada; los consumidores UI todavía siguen síncronos.
 - La actualización de dependencia y sus tests se separan de los cambios
@@ -595,6 +595,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Propietario serial y firmas aprobados, sin activación UI
 
+- Base aprobada: commit `e377c7a`.
 - Cerrado el bloqueo de la revisión: el validador común parsea identidad,
   preclave EC firmada y Kyber; verifica ambas firmas sobre las claves
   públicas serializadas. Excepción y `false` se rechazan explícitamente.
@@ -614,6 +615,50 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 - Próximo incremento: migración completa con validación posterior al
   proxy, caché neutral separada y pruebas de clipboard/reentrancia. El
   diagnóstico aislado también debe salir de main. Fase 3 no iniciada.
+
+### 2026-12-06 — Migración completa UI en preparación, sin aprobar
+
+- Trabajador asignado a controlador, tiras y pruebas UIKit: tickets,
+  revisiones locales y posvalidación del destino después de callbacks
+  síncronos del proxy/clipboard; caché neutral separada de efectos de UI.
+- Decisión comunicada: no vaciar automáticamente clipboard al recibir,
+  incluido mensaje propio. Conserva una copia nueva potencial; el
+  ciphertext copiado permanece hasta que el usuario lo sustituya.
+- Preparada la app: snapshots de valor, ocupación para impedir solicitudes
+  duplicadas y resets únicamente mediante confirmación y servicio.
+  Los fallos no anuncian éxito ni inicialización; los mensajes visibles
+  evitan incluir los detalles internos del backend.
+- Diagnóstico y flag de lanzamiento pasan a una cola privada desechable,
+  con resultado en main. Añadida prueba async, aún sin ejecución integrada.
+- Retirado `SignalProtocolManager.shared` y su constructor implícito:
+  todos los accesos productivos deben quedar detrás del propietario.
+- Typecheck propio Swift 5/iOS 16 de todos los `Shared` de la app más
+  `ContentView` y diagnóstico: aprobado. **No equivale a build completo**;
+  la migración UIKit continúa. No ejecutar/publicar este estado parcial.
+- Revisión estática de la app aprobada. Pendientes entrega/revisión UIKit y suite,
+  probes y Release integrados antes del siguiente commit.
+- Modern Web Guidance `forms`: “disable the button after a valid submission
+  is clicked to prevent double-posts”; aplicado al estado ocupado de las
+  acciones de cuenta, sin deshabilitar la edición del teclado.
+
+### 2026-12-06 — Wrapper asíncrono del diagnóstico aprobado por separado
+
+- `runAsync` ejecuta el diagnóstico desechable en una cola privada y entrega
+  una sola respuesta en main; `run()` se conserva para las pruebas existentes.
+  La aserción de cola impide ejecutarlo accidentalmente en main.
+- Prueba nueva: el retorno no es inline, llega una vez al hilo principal y
+  conserva los chequeos PQ/Unicode/encodings. Revisión estática aprobada.
+- QA aislada sobre `e377c7a` más únicamente wrapper y test:
+  **95/95 tests** y **BUILD SUCCEEDED** Release sin firma. Ambos archivos
+  comparados byte a byte con la copia validada antes del commit.
+- Evidencia conservada en
+  `/private/var/folders/q7/5hp4_n6j443d_3099fzbjnf00000gn/T/opencode/async-diagnostic-review.gKr0Z4`.
+- Solo preparación: la conexión del botón y del flag a este wrapper sigue
+  en la migración UI sin commit. Los 95 tests no certifican esa integración.
+- El harness aislado adicional de app/owner pasó **18/18**; inicialmente
+  no compiló por faltar el plugin de macros de Testing. Se corrigió
+  extrayendo solo la clase XCTest para ese harness; la suite Xcode completa
+  anterior sí compila y ejecuta el archivo original sin cambios.
 
 ### Plan verificado para sacar E2EE del hilo UI (activación pendiente)
 

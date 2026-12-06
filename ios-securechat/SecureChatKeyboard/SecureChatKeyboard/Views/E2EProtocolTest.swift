@@ -3,9 +3,19 @@ import LibSignalClient
 
 /// Disposable in-memory PQ/encoding diagnostic; does not validate persisted app account or cross-platform interoperability.
 final class E2EProtocolTest {
+    private static let queue = DispatchQueue(label: "com.bwt.securechats.pq-diagnostic", qos: .userInitiated)
+
     struct TestResult {
         var passed: Bool
         var log: String
+    }
+
+    static func runAsync(completion: @escaping @MainActor (TestResult) -> Void) {
+        queue.async {
+            dispatchPrecondition(condition: .notOnQueue(.main))
+            let result = run()
+            DispatchQueue.main.async { completion(result) }
+        }
     }
 
     static func run() -> TestResult {
