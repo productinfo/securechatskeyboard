@@ -361,8 +361,9 @@ final class SignalProtocolManager {
         // If envelope contains updated pre-keys, process them first
         if envelope.preKeyResponse != nil && envelope.ciphertextMessage != nil {
             Logger.log("[DECRYPT] Message has updated preKeyResponse, processing first...")
-            let ok = processPreKeyResponse(envelope: envelope, contact: contact)
-            Logger.log("[DECRYPT] preKeyResponse processing result: \(ok)")
+            guard processPreKeyResponse(envelope: envelope, contact: contact) else {
+                throw ProtocolError.decryptionFailed("Invalid pre-key response")
+            }
         }
 
         guard let ciphertextData = envelope.ciphertextMessage else {

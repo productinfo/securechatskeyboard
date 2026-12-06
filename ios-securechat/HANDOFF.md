@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite del último checkpoint validado: **78/78 aprobados**. Build Release
+- Suite del último checkpoint validado: **80/80 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado. Esta evidencia no cubre
   los cambios del propietario serial todavía en desarrollo.
 - La actualización de dependencia y sus tests se separan de los cambios
@@ -534,6 +534,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Diagnóstico manual realmente desechable aprobado
 
+- Commit: `1ee4642`.
 - `E2EProtocolTest.run()` conserva su firma, pero ya no utiliza el manager,
   contactos, Keychain ni App Group de la cuenta. Crea dos peers locales
   independientes con libsignal 0.109.1 y los descarta al terminar.
@@ -552,6 +553,44 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 - Sigue siendo síncrono hasta migrar su llamador. Valida PQ y encodings
   locales, no la cuenta persistida, un host real ni Android. No se ha
   ejecutado ningún reset ni cambiado el formato.
+
+### 2026-12-06 — Guard PQ aprobado; propietario bloqueado por revisión
+
+- `decrypt` rechaza un envelope mixto si falla su actualización de claves.
+  Dos regresiones con managers reales y almacenamiento desechable:
+  Kyber ausente/firma inválida no cambian historial ni consumen el
+  ciphertext válido; un envelope mixto válido sigue descifrando.
+- Verificación propia aislada del guard, sin incorporar el servicio:
+  **80/80 tests** y **BUILD SUCCEEDED** Release. La copia QA anterior
+  contiene ahora estos dos tests y los guards, además del diagnóstico.
+  La revisión independiente confirma el guard; se guarda por separado.
+- Base del servicio: backend creado en cola serial privada, solicitudes y
+  resultados de valor, snapshot inseparable de la operación, completion
+  en main y resolución de contactos al ejecutar. Errores de recarga/reset
+  bloquean mutaciones y no exponen arrays antiguos.
+- Verificación propia del conjunto: **90/90 tests** y Release aprobado
+  (78 anteriores + 2 mixed + 10 propietario/backend). Los logs de error
+  esperados de entradas corruptas y Kyber inválido no son tests fallidos.
+- El trabajador aportó además una contraprueba de codec fallido con
+  fuente sustituida en un harness temporal: no forma parte de esos 90.
+- **Sin aprobación/commit del propietario todavía.** La revisión detectó
+  que `validate` comprueba presencia, pero no la firma criptográfica:
+  un record Kyber estructuralmente válido con firma alterada puede cargarse
+  y producir una invitación saliente inválida; un invite desconocido con
+  esa firma también podía presentarse al formulario.
+- Corrección solicitada: verificar firmas de preclave EC y Kyber contra la
+  identidad, sin mutar sesiones ni procesar otra vez el bundle. Añadir
+  regresiones para registros almacenados alterados y remitente desconocido.
+  Los 90 tests anteriores no certifican esta corrección pendiente.
+- Su singleton no se
+  usa desde UI; no se ha activado background sobre la cuenta productiva.
+- Revisión del próximo paso UI: después de consumir el ticket e invocar
+  el proxy, comprobar de nuevo revisión local y destino observado antes
+  de copiar/limpiar. Un callback síncrono reentrante puede cambiar el
+  borrador aunque todo ocurra en main. No borrar antes de insertar.
+- Mantener cache neutral del snapshot separada de efectos contextuales,
+  conservar el borrador ante fallos y no repetir automáticamente cifrado.
+  `changeCount` no convierte la limpieza diferida del clipboard en atómica.
 
 ### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
 
