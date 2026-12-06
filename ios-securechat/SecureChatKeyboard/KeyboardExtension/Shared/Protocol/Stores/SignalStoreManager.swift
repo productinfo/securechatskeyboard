@@ -14,8 +14,8 @@ final class SignalStoreManager {
 
     static let shared = SignalStoreManager()
 
-    private let keychain = KeychainHelper.shared
-    private let storage = AppGroupStorage.shared
+    private let keychain: KeychainHelper
+    private let storage: AppGroupStorage
 
     // MARK: - Keychain Keys
 
@@ -40,7 +40,115 @@ final class SignalStoreManager {
         static let metadata = "signal_metadata.json"
     }
 
-    private init() {}
+    private convenience init() {
+        self.init(keychain: .shared, storage: .shared)
+    }
+
+    init(keychain: KeychainHelper, storage: AppGroupStorage) {
+        self.keychain = keychain
+        self.storage = storage
+    }
+
+    struct AccountSnapshot {
+        let name: String
+        let deviceId: Int32
+        let registrationId: Int32
+        let identity: Data
+        let preKeys: [SerializablePreKey]
+        let signedPreKeys: [SerializableSignedPreKey]
+        let kyberPreKeys: [SerializableKyberPreKey]
+        let sessions: [String: Data]
+        let identities: [String: Data]
+        let contacts: [Contact]
+        let messages: [StorageMessage]
+        let metadata: PreKeyMetadata
+    }
+
+    /// Loads all account files before the caller publishes any in-memory state.
+    /// This is not a cross-process transaction.
+    func loadAccountSnapshot() throws -> AccountSnapshot? {
+        try Self.readAccount(loadKey: keychain.loadChecked, loadFile: storage.loadFileChecked)
+    }
+
+    static func readAccount(
+        loadKey: (String) throws -> Data?,
+        loadFile: (String) throws -> Data?
+    ) throws -> AccountSnapshot? {
+        var keys: [String: Data] = [:]
+        for key in [Keys.accountName, Keys.accountDeviceId, Keys.localRegistrationId, Keys.identityKeyPair] {
+            keys[key] = try loadKey(key)
+        }
+        var files: [String: Data] = [:]
+        for file in [Files.preKeys, Files.signedPreKeys, Files.kyberPreKeys, Files.sessions,
+                     Files.senderKeys, Files.identityStore, Files.contacts, Files.messages, Files.metadata] {
+            files[file] = try loadFile(file)
+        }
+        guard !keys.isEmpty || !files.isEmpty else { return nil }
+
+        func requiredKey(_ key: String) throws -> Data {
+            guard let data = keys[key] else { throw AccountReadError.missingField(key) }
+            return data
+        }
+        func integer(_ key: String) throws -> Int32 {
+            let data = try requiredKey(key)
+            guard data.count == MemoryLayout<Int32>.size else { throw AccountReadError.invalidField(key) }
+            return data.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        }
+        func decode<T: Decodable>(_ file: String, as type: T.Type) throws -> T {
+            guard let data = files[file] else { throw AccountReadError.missingField(file) }
+            return try JSONDecoder().decode(type, from: data)
+        }
+        guard let name = String(data: try requiredKey(Keys.accountName), encoding: .utf8),
+              UUID(uuidString: name) != nil else {
+            throw AccountReadError.invalidField(Keys.accountName)
+        }
+        let deviceId = try integer(Keys.accountDeviceId)
+        let registrationId = try integer(Keys.localRegistrationId)
+        guard (1...127).contains(deviceId) else { throw AccountReadError.invalidField(Keys.accountDeviceId) }
+        guard (1...16383).contains(registrationId) else {
+            throw AccountReadError.invalidField(Keys.localRegistrationId)
+        }
+        let preKeys = try decode(Files.preKeys, as: [SerializablePreKey].self)
+        let signedPreKeys = try decode(Files.signedPreKeys, as: [SerializableSignedPreKey].self)
+        let kyberPreKeys = try decode(Files.kyberPreKeys, as: [SerializableKyberPreKey].self)
+        guard preKeys.allSatisfy({ (0..<Int32.max).contains($0.id) }),
+              !signedPreKeys.isEmpty, signedPreKeys.allSatisfy({ (0..<Int32.max).contains($0.id) }),
+              !kyberPreKeys.isEmpty, kyberPreKeys.allSatisfy({ (0..<Int32.max).contains($0.id) }) else {
+            throw AccountReadError.invalidField("prekeys")
+        }
+        var metadata = try decode(Files.metadata, as: PreKeyMetadata.self)
+        guard (0..<Int32.max).contains(metadata.nextSignedPreKeyId),
+              (0..<Int32.max).contains(metadata.nextOneTimePreKeyId),
+              metadata.signedPreKeyFailureCount >= 0 else {
+            throw AccountReadError.invalidField("prekey counters")
+        }
+        func nextUnusedId(_ counter: Int32, existing: [Int32]) throws -> Int32 {
+            guard let highest = existing.max(), highest >= counter else { return counter }
+            let (next, overflow) = highest.addingReportingOverflow(1)
+            guard !overflow, next < Int32.max else {
+                throw AccountReadError.invalidField("prekey ID exhausted")
+            }
+            return next
+        }
+        // Older writers could save a key before saving its next-ID counter.
+        // Advance only the in-memory counters; never replace keys or promote the active key.
+        metadata.nextSignedPreKeyId = try nextUnusedId(metadata.nextSignedPreKeyId, existing: signedPreKeys.map(\.id))
+        metadata.nextOneTimePreKeyId = try nextUnusedId(metadata.nextOneTimePreKeyId, existing: preKeys.map(\.id))
+        let contacts = try decode(Files.contacts, as: [Contact].self)
+        guard contacts.allSatisfy({ (1...127).contains($0.deviceId) && !$0.signalProtocolAddressName.isEmpty }) else {
+            throw AccountReadError.invalidField("contacts")
+        }
+        return AccountSnapshot(
+            name: name, deviceId: deviceId, registrationId: registrationId,
+            identity: try requiredKey(Keys.identityKeyPair),
+            preKeys: preKeys, signedPreKeys: signedPreKeys, kyberPreKeys: kyberPreKeys,
+            sessions: try files[Files.sessions].map { try JSONDecoder().decode([String: Data].self, from: $0) } ?? [:],
+            identities: try files[Files.identityStore].map { try JSONDecoder().decode([String: Data].self, from: $0) } ?? [:],
+            contacts: contacts,
+            messages: try decode(Files.messages, as: [StorageMessage].self),
+            metadata: metadata
+        )
+    }
 
     // MARK: - Identity Key Pair (Keychain — hardware-backed)
 
@@ -195,6 +303,11 @@ final class SignalStoreManager {
         try storage.deleteFile(named: Files.messages)
         try storage.deleteFile(named: Files.metadata)
     }
+}
+
+enum AccountReadError: Error {
+    case missingField(String)
+    case invalidField(String)
 }
 
 // MARK: - Serializable Store Records

@@ -16,7 +16,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
 
 ## Estado actual
 
-**Fase 1 en curso; fases 2 y 3 todavía sin implementar.**
+**Fase 1 validada en laboratorio; fases 2 y 3 todavía sin implementar.**
 
 - iOS anterior: libsignal **0.87.1**, identificado en el binario FFI.
 - Android actual: `org.signal:libsignal-android:0.86.5`.
@@ -35,11 +35,13 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   compilación, no ejecución en un iPhone físico.
 - Los dos ejecutables Release contienen la cadena de versión libsignal
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
-- En curso, sin commit ni validación final: lectura comprobada de cuenta,
-  restauración completa antes de activar E2EE y protección frente a
-  recreación de identidad al encontrar datos incompletos.
+- Validadas la lectura comprobada de cuenta, restauración antes de activar
+  E2EE y protección frente a recreación de identidad por fallos de lectura.
+- Suite unitaria completa más reciente: **35/35 aprobados**. Build Release
+  para dispositivo sin firma repetido y aprobado tras la última corrección.
 - La actualización de dependencia y sus tests se separan de los cambios
-  de protección de almacenamiento, que continúan en revisión.
+  de protección de almacenamiento. Base de almacenamiento en `bac0802`;
+  conexión de recarga aprobada tras corregir los hallazgos de revisión.
 
 ## Plan y puertas de salida
 
@@ -52,7 +54,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   requeridas por la nueva API.
 - [x] Compilar ambos targets y probar PQXDH/firma Kyber inválida.
 - [x] Probar lectura y uso de sesión serializada por **0.87.1 real**.
-- [ ] Revisar fallos de recarga para evitar sustitución de identidades o
+- [x] Revisar fallos de recarga para evitar sustitución de identidades o
   sobrescritura de estado parcialmente leído.
 - [x] Comprobar build para dispositivo sin publicar ni modificar cuentas.
 - [x] Revisar diff y lockfile; checkpoint de actualización validada.
@@ -198,6 +200,7 @@ evidencia y ejecutar los tests si se sustituye el fixture.
 
 ### 2026-12-06 — Base de almacenamiento revisada
 
+- Commit: `bac0802`.
 - Lecturas checked: `nil` únicamente para ausencia comprobada; errores
   Keychain, de directorio, de descifrado y de JSON se propagan.
 - Guardar una clave ya no borra el valor anterior antes de actualizarlo.
@@ -215,3 +218,44 @@ evidencia y ejecutar los tests si se sustituye el fixture.
   4 de libsignal y 1 placeholder preexistente).
 - Este commit incorpora solo la base de almacenamiento y sus 16 tests;
   la conexión de recarga del protocolo se mantiene en un commit separado.
+
+### 2026-12-06 — Correcciones de la revisión de recarga
+
+- La revisión encontró cuatro casos no cubiertos por las 27 pruebas:
+  prekeys protobuf vacías/privada ausente, contadores que podían desbordar,
+  contactos con ID inválido y nombres de dirección con puntos.
+- Corregidos sin borrar ni normalizar datos: se decodifican las claves
+  internas antes de activar la cuenta; se validan contadores/contactos;
+  el sucesor de ID se calcula con overflow comprobado antes de guardar;
+  el dispositivo se separa por el último punto de la dirección.
+- Añadida inyección de almacenamiento para probar **los métodos reales**
+  `reloadAccount` e `initialize` con errores, contando lecturas/escrituras.
+  No se usan los singletons ni el Keychain real en estas pruebas.
+- Ejecución propia del target unitario: **34/34 aprobados**, ahora
+  13 de recarga + 16 de almacenamiento + 4 de libsignal + 1 placeholder.
+- Build Release para dispositivo sin firma repetido tras las correcciones.
+- Solicitada revisión final del diff corregido. Hasta su cierre, no aprobar
+  la fase 1 ni empezar la implementación del teclado.
+
+### 2026-12-06 — Recarga aprobada; puerta de fase 1 cerrada
+
+- La segunda revisión encontró una regresión del nuevo validador:
+  `[signed 0,1]` con metadata `active=0,next=1` era posible con el escritor
+  antiguo tras una rotación seguida de un fallo de cifrado.
+- Corregida: el contador siguiente se adelanta **solo en RAM**, cuando
+  hace falta, por encima de los IDs guardados. No se promueve otra clave
+  activa ni se modifican archivos.
+  Valores negativos y agotamiento del rango siguen siendo errores.
+- Regresión ejecutada con ambos records reales: identidad y records
+  conservados; metadata en disco sigue `active=0,next=1`, en RAM es
+  `active=0,next=2`; la recarga real no realiza escrituras ni reinicializa.
+- Pruebas finales propias: **35 aprobadas, 0 fallos**
+  (14 recarga + 16 almacenamiento + 4 libsignal + 1 placeholder).
+- Build Release para `generic/platform=iOS`, sin firma:
+  **BUILD SUCCEEDED**. Paridad de ambas carpetas `Shared` y
+  `git diff --check`: correctos.
+- Se cierra la fase 1 para continuar el trabajo, **no se autoriza una
+  publicación**: quedan pruebas físicas, casos históricos adicionales,
+  coordinación multiproceso y persistencia de callbacks de fase 3.
+- **Siguiente paso:** fase 2, comenzar por las regiones táctiles y la
+  contradicción de altura, sin tocar todavía el formato iOS–Android.

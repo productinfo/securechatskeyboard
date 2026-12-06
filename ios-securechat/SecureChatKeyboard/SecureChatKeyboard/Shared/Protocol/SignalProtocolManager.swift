@@ -11,7 +11,7 @@ final class SignalProtocolManager {
 
     static let shared = SignalProtocolManager()
 
-    private let store = SignalStoreManager.shared
+    private let store: SignalStoreManager
 
     // In-memory protocol store (holds sessions, pre-keys, identity in RAM)
     private var protocolStore: InMemorySignalProtocolStore?
@@ -25,7 +25,13 @@ final class SignalProtocolManager {
     private(set) var metadata: PreKeyMetadata = PreKeyMetadata()
     private(set) var isInitialized: Bool = false
 
-    private init() {}
+    private convenience init() {
+        self.init(store: .shared)
+    }
+
+    init(store: SignalStoreManager) {
+        self.store = store
+    }
 
     private func localAddress() throws -> ProtocolAddress {
         guard let accountName else { throw ProtocolError.notInitialized }
@@ -36,6 +42,17 @@ final class SignalProtocolManager {
 
     /// Initialize the protocol for the first time (generate all keys).
     func initialize() {
+        isInitialized = false
+        protocolStore = nil
+        do {
+            guard try store.loadAccountSnapshot() == nil else {
+                Logger.error("Initialization refused: an account already exists.")
+                return
+            }
+        } catch {
+            Logger.error("Initialization refused: stored account state is unavailable or incomplete.")
+            return
+        }
         Logger.log("[INIT] ========== INITIALIZING SIGNAL PROTOCOL ==========")
 
         // Generate UUID-based account name
@@ -162,125 +179,73 @@ final class SignalProtocolManager {
 
     /// Reload account from persistent storage (app restart, keyboard activation).
     func reloadAccount() {
-        Logger.log("[RELOAD] ========== RELOADING ACCOUNT FROM STORAGE ==========")
-
-        guard let name = store.loadAccountName() else {
-            Logger.log("[RELOAD] No account found in storage. Will initialize fresh.")
-            initialize()
-            return
-        }
-        Logger.log("[RELOAD] Found accountName=\(name)")
-
-        // Reconstruct identity key pair from persisted bytes
-        guard let identityData = store.loadIdentityKeyPair(),
-              let regIdInt32 = store.loadLocalRegistrationId() else {
-            Logger.log("[RELOAD] ERROR: Missing identity key pair or registration ID. Re-initializing.")
-            initialize()
-            return
-        }
-        Logger.log("[RELOAD] identityData=\(identityData.count) bytes, regId=\(regIdInt32)")
-
-        // Check for corrupted state: account exists in Keychain but prekeys were deleted
-        // (happens when app is uninstalled and reinstalled - Keychain persists but App Group files are deleted)
-        if store.loadPreKeys().isEmpty && store.loadSignedPreKeys().isEmpty && store.loadKyberPreKeys().isEmpty {
-            Logger.log("[RELOAD] CORRUPTED STATE DETECTED: Account exists in Keychain but no prekeys found in App Group files. Wiping Keychain and re-initializing.")
-            try? store.wipeAll()
-            initialize()
-            return
-        }
-
-        let identityKeyPair: IdentityKeyPair
+        isInitialized = false
+        protocolStore = nil
         do {
-            identityKeyPair = try IdentityKeyPair(bytes: identityData)
+            guard let saved = try store.loadAccountSnapshot() else {
+                initialize()
+                return
+            }
+            let restored = try Self.restoreProtocolStore(from: saved)
+            self.protocolStore = restored
+            self.accountName = saved.name
+            self.deviceId = saved.deviceId
+            self.contacts = saved.contacts
+            self.messages = saved.messages
+            self.metadata = saved.metadata
+            self.isInitialized = true
+            Logger.log("[RELOAD] Account restored without changing persisted keys.")
         } catch {
-            Logger.log("[RELOAD] ERROR: Failed to deserialize identity key pair: \(error). Re-initializing.")
-            initialize()
-            return
+            Logger.error("Account reload failed. Stored keys and conversations have not been reset.")
         }
+    }
 
-        let registrationId = UInt32(regIdInt32)
+    static func restoreProtocolStore(from saved: SignalStoreManager.AccountSnapshot) throws -> InMemorySignalProtocolStore {
+        let context = NullContext()
+        guard let registrationId = UInt32(exactly: saved.registrationId), (1...16383).contains(registrationId) else {
+            throw AccountReadError.invalidField("registrationId")
+        }
         let inMemStore = InMemorySignalProtocolStore(
-            identity: identityKeyPair,
+            identity: try IdentityKeyPair(bytes: saved.identity),
             registrationId: registrationId
         )
-
-        // Reload pre-keys into in-memory store
-        let preKeys = store.loadPreKeys()
-        let signedPreKeys = store.loadSignedPreKeys()
-        let kyberPreKeys = store.loadKyberPreKeys()
-        Logger.log("[RELOAD] Loading preKeys=\(preKeys.count), signedPreKeys=\(signedPreKeys.count), kyberPreKeys=\(kyberPreKeys.count)")
-
-        do {
-            for spk in preKeys {
-                let record = try PreKeyRecord(bytes: spk.record)
-                try inMemStore.storePreKey(record, id: UInt32(spk.id), context: context)
-                Logger.log("[RELOAD] Loaded preKey id=\(spk.id)")
-            }
-            for signedPk in signedPreKeys {
-                let record = try SignedPreKeyRecord(bytes: signedPk.record)
-                try inMemStore.storeSignedPreKey(record, id: UInt32(signedPk.id), context: context)
-                Logger.log("[RELOAD] Loaded signedPreKey id=\(signedPk.id)")
-            }
-            for kyberPk in kyberPreKeys {
-                let record = try KyberPreKeyRecord(bytes: kyberPk.record)
-                try inMemStore.storeKyberPreKey(record, id: UInt32(kyberPk.id), context: context)
-                Logger.log("[RELOAD] Loaded kyberPreKey id=\(kyberPk.id)")
-            }
-        } catch {
-            Logger.log("[RELOAD] ERROR: Failed to reload pre-keys: \(error)")
+        guard saved.signedPreKeys.contains(where: { $0.id == saved.metadata.activeSignedPreKeyId }) else {
+            throw AccountReadError.invalidField("activeSignedPreKeyId")
         }
-
-        // Reload sessions into in-memory store
-        let sessions = store.loadSessions()
-        Logger.log("[RELOAD] Loading \(sessions.count) sessions")
-        for (addressKey, sessionData) in sessions {
-            do {
-                let parts = addressKey.split(separator: ".")
-                guard parts.count == 2,
-                      let devIdUInt = UInt32(parts[1]) else {
-                    Logger.log("[RELOAD] WARN: Skipping malformed session key: \(addressKey)")
-                    continue
-                }
-                let address = try ProtocolAddress(name: String(parts[0]), deviceId: devIdUInt)
-                let sessionRecord = try SessionRecord(bytes: sessionData)
-                try inMemStore.storeSession(sessionRecord, for: address, context: context)
-                Logger.log("[RELOAD] Loaded session for \(addressKey) (\(sessionData.count) bytes)")
-            } catch {
-                Logger.log("[RELOAD] ERROR: Failed to reload session for \(addressKey): \(error)")
-            }
+        for key in saved.preKeys {
+            let record = try PreKeyRecord(bytes: key.record)
+            guard Int32(exactly: record.id) == key.id else { throw AccountReadError.invalidField("preKeyId") }
+            _ = try record.publicKey()
+            _ = try record.privateKey()
+            try inMemStore.storePreKey(record, id: record.id, context: context)
         }
-
-        // Reload trusted identities
-        let identities = store.loadIdentities()
-        Logger.log("[RELOAD] Loading \(identities.count) trusted identities")
-        for (addressKey, identityData) in identities {
-            do {
-                let parts = addressKey.split(separator: ".")
-                guard parts.count == 2,
-                      let devIdUInt = UInt32(parts[1]) else {
-                    Logger.log("[RELOAD] WARN: Skipping malformed identity key: \(addressKey)")
-                    continue
-                }
-                let address = try ProtocolAddress(name: String(parts[0]), deviceId: devIdUInt)
-                let identityKey = try IdentityKey(bytes: identityData)
-                _ = try inMemStore.saveIdentity(identityKey, for: address, context: context)
-                Logger.log("[RELOAD] Loaded identity for \(addressKey) (\(identityData.count) bytes)")
-            } catch {
-                Logger.log("[RELOAD] ERROR: Failed to reload identity for \(addressKey): \(error)")
-            }
+        for key in saved.signedPreKeys {
+            let record = try SignedPreKeyRecord(bytes: key.record)
+            guard Int32(exactly: record.id) == key.id else { throw AccountReadError.invalidField("signedPreKeyId") }
+            _ = try record.publicKey()
+            _ = try record.privateKey()
+            try inMemStore.storeSignedPreKey(record, id: record.id, context: context)
         }
-
-        self.protocolStore = inMemStore
-        self.accountName = name
-        self.deviceId = store.loadAccountDeviceId() ?? 1
-        self.contacts = store.loadContacts()
-        self.messages = store.loadMessages()
-        self.metadata = store.loadMetadata()
-        self.isInitialized = true
-
-        Logger.log("[RELOAD] ========== RELOAD COMPLETE ==========")
-        Logger.log("[RELOAD] account=\(name), deviceId=\(self.deviceId), contacts=\(contacts.count), messages=\(messages.count), sessions=\(sessions.count), identities=\(identities.count)")
-        Logger.log("[RELOAD] metadata: activeSignedPreKeyId=\(metadata.activeSignedPreKeyId), nextOneTimePreKeyId=\(metadata.nextOneTimePreKeyId), needsSignedRefresh=\(metadata.needsSignedPreKeyRefresh), needsKyberRefresh=\(metadata.needsKyberPreKeyRefresh)")
+        for key in saved.kyberPreKeys {
+            let record = try KyberPreKeyRecord(bytes: key.record)
+            guard Int32(exactly: record.id) == key.id else { throw AccountReadError.invalidField("kyberPreKeyId") }
+            _ = try record.keyPair()
+            try inMemStore.storeKyberPreKey(record, id: record.id, context: context)
+        }
+        func address(_ key: String) throws -> ProtocolAddress {
+            guard let separator = key.lastIndex(of: "."), separator != key.startIndex,
+                  let deviceId = UInt32(key[key.index(after: separator)...]), (1...127).contains(deviceId) else {
+                throw AccountReadError.invalidField("stored protocol address")
+            }
+            return try ProtocolAddress(name: String(key[..<separator]), deviceId: deviceId)
+        }
+        for (key, data) in saved.sessions {
+            try inMemStore.storeSession(SessionRecord(bytes: data), for: address(key), context: context)
+        }
+        for (key, data) in saved.identities {
+            _ = try inMemStore.saveIdentity(IdentityKey(bytes: data), for: address(key), context: context)
+        }
+        return inMemStore
     }
 
     // MARK: - Encrypt
@@ -788,6 +753,14 @@ final class SignalProtocolManager {
 
     // MARK: - Key Rotation (Private)
 
+    static func nextPreKeyId(after id: Int32) throws -> Int32 {
+        let (next, overflow) = id.addingReportingOverflow(1)
+        guard id >= -1, !overflow, next < Int32.max else {
+            throw AccountReadError.invalidField("prekey ID exhausted")
+        }
+        return next
+    }
+
     private func rotateSignedPreKey() {
         Logger.log("Rotating signed pre-key...")
 
@@ -795,7 +768,10 @@ final class SignalProtocolManager {
 
         do {
             let identityKeyPair = try inMemStore.identityKeyPair(context: context)
-            let newSignedPreKeyId = UInt32(metadata.nextSignedPreKeyId)
+            let successor = try Self.nextPreKeyId(after: metadata.nextSignedPreKeyId)
+            guard let newSignedPreKeyId = UInt32(exactly: metadata.nextSignedPreKeyId) else {
+                throw AccountReadError.invalidField("nextSignedPreKeyId")
+            }
             let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
             let newPrivateKey = PrivateKey.generate()
             let signature = identityKeyPair.privateKey.generateSignature(
@@ -821,7 +797,7 @@ final class SignalProtocolManager {
             try store.saveSignedPreKeys(signedPreKeys)
 
             metadata.activeSignedPreKeyId = Int32(newSignedPreKeyId)
-            metadata.nextSignedPreKeyId = Int32(newSignedPreKeyId) + 1
+            metadata.nextSignedPreKeyId = successor
             metadata.scheduleNextSignedPreKeyRefresh()
             metadata.isSignedPreKeyRegistered = true
         } catch {
@@ -839,7 +815,7 @@ final class SignalProtocolManager {
 
             // Determine next kyber pre-key ID
             let kyberPreKeys = store.loadKyberPreKeys()
-            let nextId = UInt32((kyberPreKeys.map { $0.id }.max() ?? -1) + 1)
+            let nextId = UInt32(try Self.nextPreKeyId(after: kyberPreKeys.map(\.id).max() ?? -1))
             let timestamp = UInt64(Date().timeIntervalSince1970 * 1000)
 
             let kyberKeyPair = KEMKeyPair.generate()
