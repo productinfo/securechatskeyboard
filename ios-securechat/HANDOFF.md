@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite unitaria completa más reciente: **61/61 aprobados**. Build Release
+- Suite unitaria completa más reciente: **74/74 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado tras la última corrección.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
@@ -443,6 +443,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Borrado con una sola espera aprobado
 
+- Commit: `2429c2e`.
 - Estado puro: primer repeat tras **0,4 s**, sin sumar los antiguos 0,25 s
   del recognizer. Se conservan aceleración, límite mínimo y una sola
   emisión por tick. No se elimina el margen de seguridad del toque corto.
@@ -454,6 +455,26 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 - **Siguiente paso:** gate/tickets de entrega con tests deterministas,
   todavía sin activar background. Después, propietario serial y migración
   completa de consumidores; no empezar fase 3 antes de cerrar fase 2.
+
+### 2026-12-06 — Base de tickets aprobada, aún sin integración UI
+
+- `KeyboardDeliveryGate` mantiene un solo ticket activo por vista.
+  Los tickets encapsulan identidad, generación de contexto y documento.
+- Invalidar conserva ocupado hasta que termina la operación; `finish`
+  consume solo su ticket antes de permitir entrega. Una completion vieja
+  o duplicada no libera ni entrega el trabajo nuevo.
+- Re-derivadas las transiciones: oculto, doble begin, invalidación, A→B→A,
+  desaparecer/reaparecer y edición/undo Unicode. El caller debe observar
+  las invalidaciones y conservar una instancia autoritativa serializada.
+  Un cambio de contexto no observado no se convierte en detectable por
+  usar un ID; esto queda documentado como límite del helper.
+- Verificación propia iOS: **74/74 tests** (61 anteriores + 13 de tickets),
+  helpers idénticos, `git diff --check` y **BUILD SUCCEEDED** Release.
+- Solo base y tests: **no está conectada a UIKit ni se ha movido trabajo
+  criptográfico a background**. Invalidar entrega no deshace el ratchet.
+- **Siguiente paso:** conectar el gate a contexto y acciones de la tira,
+  probar entrega condicionada al host y conservar entradas ante errores;
+  después activar el propietario serial con todos sus consumidores.
 
 ### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
 
