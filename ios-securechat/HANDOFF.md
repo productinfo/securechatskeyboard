@@ -37,8 +37,9 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite unitaria completa más reciente: **77/77 aprobados**. Build Release
-  para dispositivo sin firma repetido y aprobado tras la última corrección.
+- Suite del último checkpoint validado: **78/78 aprobados**. Build Release
+  para dispositivo sin firma repetido y aprobado. Esta evidencia no cubre
+  los cambios del propietario serial todavía en desarrollo.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
   conexión de recarga aprobada tras corregir los hallazgos de revisión.
@@ -479,6 +480,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Autoridad de entrega conectada y aprobada
 
+- Commit: `251e1ae`.
 - Una instancia de `KeyboardDeliveryGate` en el controlador principal:
   visibilidad, documento, selección, texto y ediciones propias invalidan
   los tickets. La tira notifica campo, cada asignación de texto, contacto,
@@ -503,6 +505,54 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
   “If the user is composing text, return early.” a pulsaciones pendientes
   nativas, conservando el gesto en vez de cancelarlo para entregar ciphertext.
 
+### 2026-12-06 — Preparación del propietario serial
+
+- Antes de activar la cola, aislar el diagnóstico manual: su implementación
+  actual usa la cuenta real y puede cifrar para un contacto existente,
+  pese al comentario “in memory”. Se reemplazará por peers desechables
+  sin Keychain/App Group; la firma usada por el botón se conservará.
+- El propietario resolverá cada solicitud con el manager vigente al
+  ejecutarla, sin capturar referencias del momento de envío.
+- Reset explícito: sustituir primero el manager por uno vacío y ejecutar
+  los borrados con errores propagados; ante fallo parcial, mantener estado
+  bloqueado y no inicializar ni declarar éxito. `init(store:)` no realiza
+  IO; `initialize()` sí desactiva y comprueba almacenamiento.
+- Solo diseño y preparación, sin reset ejecutado ni concurrencia E2EE
+  activada. La última evidencia integrada sigue siendo **77/77 tests**.
+- Base del propietario asignada: requests/respuestas de valor, creación
+  dentro de cola serial privada, contacto resuelto al ejecutar, snapshot
+  junto con cada resultado y completion en main. No migrar UI parcialmente.
+- Bloqueante preexistente confirmado al leer `decrypt`: un envelope mixto
+  continúa tras `processPreKeyResponse == false`. Corrección y regresión
+  separables solicitadas: rechazar la actualización inválida antes de
+  descifrar; no cambiar el formato ni ocultarlo como simple offloading.
+- Para la futura integración de portapapeles, Context7/Apple documenta que
+  `changeCount` puede actualizarse al final del event loop. Es un guard de
+  cambios observados, no una comparación/escritura atómica entre procesos.
+  Las escrituras propias deben invalidar contexto explícitamente; ninguna
+  completion obsoleta puede borrar el borrador ni reintentar cifrado.
+
+### 2026-12-06 — Diagnóstico manual realmente desechable aprobado
+
+- `E2EProtocolTest.run()` conserva su firma, pero ya no utiliza el manager,
+  contactos, Keychain ni App Group de la cuenta. Crea dos peers locales
+  independientes con libsignal 0.109.1 y los descarta al terminar.
+- Verificadas firma Kyber inválida y privada Kyber ausente: error esperado
+  y ninguna sesión creada; primer mensaje PreKey y respuesta Whisper con
+  igualdad de bytes Unicode. RAW/Base64/Fairy comparan el envelope completo.
+- Cualquier fallo devuelve la etapa exacta y `passed=false`; ya no se
+  presenta como éxito un encoder fallido. El test ejecuta dos diagnósticos
+  nuevos y comprueba las 15 etapas de cada uno.
+- Revisión propia y pruebas integradas aisladas sobre `251e1ae` más estos
+  dos archivos: **78/78 tests** y **BUILD SUCCEEDED** Release sin firma.
+  Los archivos probados se compararon byte a byte con los que se guardan.
+- Copia de prueba conservada en
+  `/private/var/folders/q7/5hp4_n6j443d_3099fzbjnf00000gn/T/opencode/diagnostic-review.P5dQFk`.
+  Evita mezclar esta evidencia con el propietario en desarrollo.
+- Sigue siendo síncrono hasta migrar su llamador. Valida PQ y encodings
+  locales, no la cuenta persistida, un host real ni Android. No se ha
+  ejecutado ningún reset ni cambiado el formato.
+
 ### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
 
 - No mover únicamente `reloadAccount` o `encrypt` a una cola global:
@@ -520,5 +570,5 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
   no solo deshabilitando botones. Teclas y edición deben seguir activas.
 - La cola será intraproceso, **no** una solución de coordinación App Group
   entre app/extensión. Propagación de errores de persistencia sigue abierta.
-- No ejecutar `E2EProtocolTest.swift` como prueba aislada: usa el singleton
-  real y puede cifrar para contactos existentes pese a su comentario.
+- El diagnóstico manual ya está aislado; al migrar su llamador, ejecutarlo
+  fuera de main sin compartir stores con la cuenta del usuario.
