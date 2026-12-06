@@ -10,7 +10,8 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
 - Conservar identidades, claves, sesiones e historial. Un error de lectura
   no autoriza a borrar datos ni a crear otra identidad.
 - Un commit pequeño por cambio lógico, con este handoff actualizado y las
-  comprobaciones correspondientes aprobadas. No hacer push ni publicar.
+  comprobaciones correspondientes aprobadas. No publicar releases; hacer
+  push únicamente con autorización explícita.
 - Separar evidencia ejecutada de análisis estático y pruebas pendientes.
 - No tocar `fix16kb.md`: ya estaba sin seguimiento antes de esta tarea.
 
@@ -686,6 +687,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Integración completa UI aprobada en laboratorio
 
+- Commit: `890dcc4`.
 - Cerrado el único bloqueante de revisión: errores localizados en el panel
   activo después de reconciliar el snapshot. La limpieza de datos sensibles
   no oculta el error; se conservan campos y navegación. Las pruebas nuevas
@@ -714,6 +716,16 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 - El commit integra todos los consumidores juntos: dividir esta activación
   dejaría accesos directos y en background sobre el mismo estado mutable.
   Sin push ni publicación.
+
+### 2026-12-06 — Push autorizado por el usuario
+
+- Petición posterior: «haz push». Subidos los 16 commits aprobados desde
+  `a320a78` hasta `890dcc4` a `origin/main`, sin force-push ni tags nuevos.
+- Verificado el SHA remoto mediante `git ls-remote`: coincide con el código
+  aprobado local. Este checkpoint documental registra ese avance.
+- No se ha publicado una versión de la app. Siguen pendientes la puerta
+  manual de fase 2 y toda la implementación de interoperabilidad de fase 3.
+- `fix16kb.md` continúa sin seguimiento, sin cambios y fuera del push.
 
 ### Puerta manual antes de iniciar fase 3
 
