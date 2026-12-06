@@ -13,14 +13,57 @@ final class KeychainHelper {
     static let appGroupID = "group.com.bwt.securechats"
     static let serviceID = "com.bwt.securechats.keychain"
 
-    private init() {}
+    private let copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    private let updateItem: (CFDictionary, CFDictionary) -> OSStatus
+    private let addItem: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    private let deleteItem: (CFDictionary) -> OSStatus
+
+    private convenience init() {
+        self.init(
+            copyMatching: SecItemCopyMatching, updateItem: SecItemUpdate,
+            addItem: SecItemAdd, deleteItem: SecItemDelete
+        )
+    }
+
+    init(
+        copyMatching: @escaping (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
+        updateItem: @escaping (CFDictionary, CFDictionary) -> OSStatus,
+        addItem: @escaping (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
+        deleteItem: @escaping (CFDictionary) -> OSStatus
+    ) {
+        self.copyMatching = copyMatching
+        self.updateItem = updateItem
+        self.addItem = addItem
+        self.deleteItem = deleteItem
+    }
 
     // MARK: - Save
 
     func save(_ data: Data, forKey key: String) throws {
-        // Delete existing item first to avoid duplicates
-        try? delete(forKey: key)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.serviceID,
+            kSecAttrAccount as String: key,
+            kSecAttrAccessGroup as String: Self.appGroupID
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
 
+        var status = updateItem(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            if try saveIfAbsent(data, forKey: key) { return }
+            // Another process inserted the item after our update found it absent.
+            status = updateItem(query as CFDictionary, attributes as CFDictionary)
+        }
+        guard status == errSecSuccess else {
+            throw KeychainError.saveFailed(status: status)
+        }
+    }
+
+    /// Returns false if an item already exists, without modifying it.
+    func saveIfAbsent(_ data: Data, forKey key: String) throws -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.serviceID,
@@ -29,11 +72,12 @@ final class KeychainHelper {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecAttrAccessGroup as String: Self.appGroupID
         ]
-
-        let status = SecItemAdd(query as CFDictionary, nil)
+        let status = addItem(query as CFDictionary, nil)
+        if status == errSecDuplicateItem { return false }
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status: status)
         }
+        return true
     }
 
     func save<T: Encodable>(_ object: T, forKey key: String) throws {
@@ -51,6 +95,11 @@ final class KeychainHelper {
     // MARK: - Load
 
     func load(forKey key: String) -> Data? {
+        try? loadChecked(forKey: key)
+    }
+
+    /// Returns nil only when Keychain confirms that the item does not exist.
+    func loadChecked(forKey key: String) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.serviceID,
@@ -61,22 +110,37 @@ final class KeychainHelper {
         ]
 
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = copyMatching(query as CFDictionary, &result)
 
+        if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else {
-            return nil
+            throw KeychainError.loadFailed(status: status)
         }
-        return result as? Data
+        guard let data = result as? Data else {
+            throw KeychainError.invalidData
+        }
+        return data
     }
 
     func load<T: Decodable>(forKey key: String, as type: T.Type) -> T? {
-        guard let data = load(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        try? loadChecked(forKey: key, as: type)
+    }
+
+    func loadChecked<T: Decodable>(forKey key: String, as type: T.Type) throws -> T? {
+        guard let data = try loadChecked(forKey: key) else { return nil }
+        return try JSONDecoder().decode(type, from: data)
     }
 
     func loadString(forKey key: String) -> String? {
-        guard let data = load(forKey: key) else { return nil }
-        return String(data: data, encoding: .utf8)
+        try? loadStringChecked(forKey: key)
+    }
+
+    func loadStringChecked(forKey key: String) throws -> String? {
+        guard let data = try loadChecked(forKey: key) else { return nil }
+        guard let string = String(data: data, encoding: .utf8) else {
+            throw KeychainError.invalidData
+        }
+        return string
     }
 
     // MARK: - Delete
@@ -89,7 +153,7 @@ final class KeychainHelper {
             kSecAttrAccessGroup as String: Self.appGroupID
         ]
 
-        let status = SecItemDelete(query as CFDictionary)
+        let status = deleteItem(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.deleteFailed(status: status)
         }
@@ -103,7 +167,7 @@ final class KeychainHelper {
             kSecAttrAccessGroup as String: Self.appGroupID
         ]
 
-        let status = SecItemDelete(query as CFDictionary)
+        let status = deleteItem(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.deleteFailed(status: status)
         }
@@ -120,6 +184,8 @@ final class KeychainHelper {
 
 enum KeychainError: LocalizedError {
     case saveFailed(status: OSStatus)
+    case loadFailed(status: OSStatus)
+    case invalidData
     case deleteFailed(status: OSStatus)
     case encodingFailed
 
@@ -127,6 +193,10 @@ enum KeychainError: LocalizedError {
         switch self {
         case .saveFailed(let status):
             return "Keychain save failed with status: \(status)"
+        case .loadFailed(let status):
+            return "Keychain load failed with status: \(status)"
+        case .invalidData:
+            return "Keychain item contains invalid data"
         case .deleteFailed(let status):
             return "Keychain delete failed with status: \(status)"
         case .encodingFailed:

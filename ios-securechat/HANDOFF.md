@@ -33,8 +33,11 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   desechables. Se comprueba también que la identidad serializada no cambia.
 - Build **Release para dispositivo iOS sin firma: aprobado**. Esto es
   compilación, no ejecución en un iPhone físico.
-- Preparada la retirada de reinicios/borrados automáticos en varios fallos
-  de `reloadAccount`; falta completar la revisión y volver a probar.
+- Los dos ejecutables Release contienen la cadena de versión libsignal
+  **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
+- En curso, sin commit ni validación final: lectura comprobada de cuenta,
+  restauración completa antes de activar E2EE y protección frente a
+  recreación de identidad al encontrar datos incompletos.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento, que continúan en revisión.
 
@@ -158,6 +161,7 @@ evidencia y ejecutar los tests si se sustituye el fixture.
 ### 2026-12-06 — Actualización libsignal comprobada
 
 - Plan inicial: commit `fe7478c`.
+- Actualización libsignal: commit `662c395`.
 - App y extensión enlazan fuentes/FFI oficiales **0.109.1**; lockfile fija
   revisión `10415b1cce9e96880e6c0161d0380ec133790efc`.
 - `test_sim`, selección `SecureChatKeyboardTests/SignalUpgradeTests`,
@@ -175,3 +179,39 @@ evidencia y ejecutar los tests si se sustituye el fixture.
   Se está corrigiendo en un checkpoint de persistencia separado.
 - **Siguiente paso:** completar lecturas fail-closed y comprobar que la
   recarga no pisa estado ilegible. La fase 2 sigue sin empezar.
+
+### 2026-12-06 — Recarga segura en preparación, todavía no aprobada
+
+- `SignalStoreManager.readAccount` distingue ausencia total, lectura
+  fallida y cuenta incompleta; los tests inyectan diccionarios sin IO real.
+- `reloadAccount` prepara el store completo antes de publicarlo y no
+  borra/reinicializa al fallar. `initialize` también comprueba ausencia.
+- Se han añadido casos de prueba para IO no disponible, campos ausentes,
+  JSON corrupto, IDs negativos/fuera de rango, identidad/Kyber conservadas
+  y sesión corrupta. Primera ejecución integrada: **27/27 aprobados**.
+- APIs checked de Keychain/App Group entregadas y revisadas; revisión
+  independiente de la recarga todavía pendiente.
+- Pendiente explícito: coordinación entre procesos y persistencia de
+  callbacks/ratchet no quedan resueltas por esta carga completa en RAM.
+- Próximo paso: revisar entregas, ejecutar todos los tests y repetir
+  build Release; solo entonces crear el siguiente commit.
+
+### 2026-12-06 — Base de almacenamiento revisada
+
+- Lecturas checked: `nil` únicamente para ausencia comprobada; errores
+  Keychain, de directorio, de descifrado y de JSON se propagan.
+- Guardar una clave ya no borra el valor anterior antes de actualizarlo.
+- La clave maestra se consulta, no se conserva en caché; no se regenera
+  ante error, longitud inválida o archivos existentes. Una carrera de
+  creación reutiliza la clave ganadora sin sobrescribirla.
+- Tradeoff: más lecturas Keychain frente a la caché antigua, evitando usar
+  una clave retirada por un reset. La carga fuera del hilo UI se abordará
+  en fase 2.
+- Las cargas legacy JSON son solo lectura: no hacen migración automática.
+  Si faltase la clave maestra con archivos existentes, escribir queda
+  bloqueado; una migración de esa situación requeriría tratamiento explícito.
+- Verificación propia, `test_sim` del target unitario completo:
+  **27 aprobados, 0 fallos** (16 de almacenamiento, 6 de recarga,
+  4 de libsignal y 1 placeholder preexistente).
+- Este commit incorpora solo la base de almacenamiento y sus 16 tests;
+  la conexión de recarga del protocolo se mantiene en un commit separado.

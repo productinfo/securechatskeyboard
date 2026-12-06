@@ -9,58 +9,81 @@ import CryptoKit
 /// EncryptedSharedPreferences + EncryptedFile.
 ///
 /// Encryption flow:
-///   1. On first launch, a 256-bit AES master key is generated via CryptoKit
+///   1. On the first encrypted write to empty storage, a 256-bit AES master key is generated
 ///   2. The master key is stored in the iOS Keychain (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
 ///   3. Every file write: JSON data -> AES-256-GCM encrypt with master key -> write ciphertext to disk
 ///   4. Every file read: read ciphertext -> AES-256-GCM decrypt with master key -> return JSON data
-///   5. If decryption fails (e.g. corrupted data), attempts to read as plaintext for migration
+///   5. Legacy plaintext JSON remains readable without being rewritten during a load
 final class AppGroupStorage {
 
     static let shared = AppGroupStorage()
 
     private let defaults: UserDefaults?
     private let containerURL: URL?
-
-    /// The AES-256 master key used for encrypting all file data at rest.
-    /// Generated once and persisted in the iOS Keychain.
-    private var masterKey: SymmetricKey?
+    private let keychain: KeychainHelper
 
     /// Keychain key for the storage master encryption key
     private static let masterKeyKeychainKey = "storage.masterEncryptionKey"
 
-    private init() {
+    private convenience init() {
         let groupID = KeychainHelper.appGroupID
-        self.defaults = UserDefaults(suiteName: groupID)
-        self.containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupID
+        self.init(
+            containerURL: FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: groupID
+            ),
+            keychain: .shared,
+            defaults: UserDefaults(suiteName: groupID)
         )
-        self.masterKey = loadOrCreateMasterKey()
+    }
+
+    init(containerURL: URL?, keychain: KeychainHelper, defaults: UserDefaults? = nil) {
+        self.containerURL = containerURL
+        self.keychain = keychain
+        self.defaults = defaults
     }
 
     // MARK: - Master Key Management
 
-    /// Loads the master encryption key from Keychain, or generates a new one if none exists.
-    /// The key is a 256-bit AES key stored with hardware-backed protection.
-    private func loadOrCreateMasterKey() -> SymmetricKey? {
-        let keychain = KeychainHelper.shared
-
-        // Try to load existing master key
-        if let keyData = keychain.load(forKey: Self.masterKeyKeychainKey),
-           keyData.count == 32 {
-            return SymmetricKey(data: keyData)
-        }
-
-        // Generate new 256-bit master key
-        let newKey = SymmetricKey(size: .bits256)
-        let keyData = newKey.withUnsafeBytes { Data($0) }
-
-        do {
-            try keychain.save(keyData, forKey: Self.masterKeyKeychainKey)
-            return newKey
-        } catch {
-            // If we can't save the key, encryption won't work
+    private func loadMasterKeyChecked() throws -> SymmetricKey? {
+        guard let keyData = try keychain.loadChecked(forKey: Self.masterKeyKeychainKey) else {
             return nil
         }
+        guard keyData.count == 32 else {
+            throw StorageError.invalidMasterKeyLength(keyData.count)
+        }
+        return SymmetricKey(data: keyData)
+    }
+
+    /// Only a write to a container without existing payloads may create a master key.
+    private func loadOrCreateMasterKey() throws -> SymmetricKey {
+        if let key = try loadMasterKeyChecked() { return key }
+        guard let containerURL else { throw StorageError.containerUnavailable }
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: containerURL, includingPropertiesForKeys: [.isDirectoryKey]
+        )
+        let hasStoredFiles = try entries.contains { url in
+            // These are container infrastructure, not files written by this helper.
+            if url.lastPathComponent == ".com.apple.mobile_container_manager.metadata.plist" {
+                return false
+            }
+            if ["Library", "SystemData"].contains(url.lastPathComponent),
+               try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                return false
+            }
+            return true
+        }
+        guard !hasStoredFiles else { throw StorageError.encryptionKeyUnavailable }
+
+        let newKey = SymmetricKey(size: .bits256)
+        let keyData = newKey.withUnsafeBytes { Data($0) }
+        if try keychain.saveIfAbsent(keyData, forKey: Self.masterKeyKeychainKey) {
+            return newKey
+        }
+        // The app or extension may have created the key concurrently. Never replace it.
+        guard let key = try loadMasterKeyChecked() else {
+            throw StorageError.encryptionKeyUnavailable
+        }
+        return key
     }
 
     // MARK: - AES-256-GCM Encryption / Decryption
@@ -68,9 +91,7 @@ final class AppGroupStorage {
     /// Encrypts data using AES-256-GCM with the master key.
     /// Returns: nonce (12 bytes) + ciphertext + tag (16 bytes)
     private func encrypt(_ plaintext: Data) throws -> Data {
-        guard let key = masterKey else {
-            throw StorageError.encryptionKeyUnavailable
-        }
+        let key = try loadOrCreateMasterKey()
         let sealedBox = try AES.GCM.seal(plaintext, using: key)
         guard let combined = sealedBox.combined else {
             throw StorageError.encryptionFailed
@@ -81,7 +102,7 @@ final class AppGroupStorage {
     /// Decrypts AES-256-GCM encrypted data using the master key.
     /// Input format: nonce (12 bytes) + ciphertext + tag (16 bytes)
     private func decrypt(_ ciphertext: Data) throws -> Data {
-        guard let key = masterKey else {
+        guard let key = try loadMasterKeyChecked() else {
             throw StorageError.encryptionKeyUnavailable
         }
         let sealedBox = try AES.GCM.SealedBox(combined: ciphertext)
@@ -139,7 +160,6 @@ final class AppGroupStorage {
     // MARK: - Encrypted File Container (all data encrypted at-rest with AES-256-GCM)
 
     /// Saves data to the App Group container, encrypted with AES-256-GCM.
-    /// Falls back to plaintext ONLY if the encryption key is unavailable (should never happen).
     func saveFile(_ data: Data, named filename: String) throws {
         guard let url = containerURL?.appendingPathComponent(filename) else {
             throw StorageError.containerUnavailable
@@ -148,36 +168,33 @@ final class AppGroupStorage {
         try encrypted.write(to: url, options: [.atomic, .completeFileProtection])
     }
 
-    /// Loads and decrypts data from the App Group container.
-    /// If decryption fails, attempts to read as plaintext for backwards compatibility
-    /// (migration from unencrypted storage), then re-saves encrypted.
     func loadFile(named filename: String) -> Data? {
-        guard let url = containerURL?.appendingPathComponent(filename) else {
-            return nil
-        }
-        guard let rawData = try? Data(contentsOf: url) else {
-            return nil
-        }
+        try? loadFileChecked(named: filename)
+    }
 
-        // Try to decrypt (normal path for encrypted data)
-        if let decrypted = try? decrypt(rawData) {
-            return decrypted
-        }
-
-        // Decryption failed — this is likely unencrypted legacy data.
-        // Validate it's actually valid JSON before accepting as plaintext migration.
-        if JSONSerialization.isValidJSONObject(
-            (try? JSONSerialization.jsonObject(with: rawData)) as Any
-        ) {
-            // Migration: re-save as encrypted
-            if let encrypted = try? encrypt(rawData) {
-                try? encrypted.write(to: url, options: [.atomic, .completeFileProtection])
+    /// Returns nil only for a missing file in an accessible container. Never writes during a load.
+    func loadFileChecked(named filename: String) throws -> Data? {
+        guard let containerURL else { throw StorageError.containerUnavailable }
+        let url = containerURL.appendingPathComponent(filename)
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // A missing/unavailable container must not look like a new installation.
+            let entries = try FileManager.default.contentsOfDirectory(
+                at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            )
+            guard !entries.contains(where: { $0.lastPathComponent == url.lastPathComponent }) else {
+                throw error
             }
+            return nil
+        }
+
+        if let json = try? JSONSerialization.jsonObject(with: rawData),
+           JSONSerialization.isValidJSONObject(json) {
             return rawData
         }
-
-        // Neither valid encrypted nor valid JSON — corrupted data
-        return nil
+        return try decrypt(rawData)
     }
 
     func deleteFile(named filename: String) throws {
@@ -195,14 +212,19 @@ final class AppGroupStorage {
     }
 
     func loadDecodable<T: Decodable>(filename: String, as type: T.Type) -> T? {
-        guard let data = loadFile(named: filename) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        try? loadDecodableChecked(filename: filename, as: type)
+    }
+
+    func loadDecodableChecked<T: Decodable>(filename: String, as type: T.Type) throws -> T? {
+        guard let data = try loadFileChecked(named: filename) else { return nil }
+        return try JSONDecoder().decode(type, from: data)
     }
 }
 
 enum StorageError: LocalizedError {
     case containerUnavailable
     case encryptionKeyUnavailable
+    case invalidMasterKeyLength(Int)
     case encryptionFailed
 
     var errorDescription: String? {
@@ -211,6 +233,8 @@ enum StorageError: LocalizedError {
             return "App Group container is not available"
         case .encryptionKeyUnavailable:
             return "Storage encryption master key is not available"
+        case .invalidMasterKeyLength(let count):
+            return "Storage encryption master key has invalid length: \(count)"
         case .encryptionFailed:
             return "Failed to encrypt data for storage"
         }
