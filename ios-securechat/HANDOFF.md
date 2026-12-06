@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite unitaria completa más reciente: **35/35 aprobados**. Build Release
+- Suite unitaria completa más reciente: **43/43 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado tras la última corrección.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
@@ -65,12 +65,12 @@ total con todos los historiales a partir de un solo fixture.
 
 ### 2. Corregir sensibilidad y respuesta del teclado
 
-- [ ] Superficie táctil sin huecos ni solapamientos arbitrarios.
+- [x] Superficie táctil sin huecos ni solapamientos arbitrarios.
 - [ ] Seguimiento por dedo, rollover y una sola confirmación; deslizamiento
   correctivo y acentos sin caracteres duplicados.
 - [ ] Borrado repetido con una sola espera y cancelación al cambiar destino
   o desaparecer el teclado.
-- [ ] Corregir restricciones de altura y conservar controles accesibles.
+- [x] Corregir restricciones de altura y conservar controles accesibles.
 - [x] Separar inserción de teclas de salida cifrada hacia el host.
 - [ ] Sacar carga/E2EE costosa del hilo UI con un propietario serial;
   impedir resultados tardíos sobre otro documento o borrador.
@@ -280,6 +280,7 @@ evidencia y ejecutar los tests si se sustituye el fixture.
 
 ### 2026-12-06 — Salida cifrada separada del borrador
 
+- Commit: `38e21d3`.
 - `E2EEStripDelegate.insertIntoHost` envía ciphertext e invitaciones
   directamente a `textDocumentProxy`. Las pulsaciones siguen pasando por
   `KeyboardViewDelegate.insertText`, que conserva el destino activo.
@@ -293,3 +294,41 @@ evidencia y ejecutar los tests si se sustituye el fixture.
 - La geometría sigue sin aprobar: el probe UIKit detectó una región
   vacía tras cambiar a números, pese a pasar los tests del helper.
   Se está corrigiendo antes de su commit independiente.
+
+### 2026-12-06 — Regiones táctiles aprobadas en pruebas programáticas
+
+- Partición por puntos medios de filas/teclas, sin invadir la tira E2EE.
+  `hitTest` y `point(inside:)` usan el mismo propietario. La barra
+  espaciadora no expande su zona por encima de sus vecinos.
+- Filas `.fillEqually`: se retiran los 42 pt obligatorios incompatibles
+  con el área de 216 pt. No se rediseñan las teclas ni los controles.
+- El primer probe descubrió una captura prematura de frames cero al
+  cambiar a números. Corregida con invalidación desde teclado/teclas y
+  captura diferida en la siguiente consulta, sin forzar layout por evento.
+- Verificación propia final: **43/43 tests**, **BUILD SUCCEEDED** de
+  Release genérico sin firma, helpers idénticos y `git diff --check`.
+- `Tools/KeyboardHitTestProbe.swift`: **493.560 puntos UIKit comprobados**,
+  propietario único, nueve anchos sucesivos sobre la misma instancia,
+  cambios letras/números/símbolos, límites y rechazo antes del layout.
+  Anchos usados: 320, 375, 430 y 768 pt; altura 216 pt.
+- El probe invoca handlers registrados directamente: **no prueba
+  distribución de eventos físicos, VoiceOver ni latencia**.
+- Modern Web Guidance `form-factor-adaptation`: partición nativa para
+  cumplir “extended hit areas do not overlap each other or reach past
+  the edge of the screen”. No se trasladan medidas CSS a UIKit.
+- **Siguiente paso:** confirmación única por dedo y acentos; después
+  borrado/cancelación y propietario serial de E2EE. Fase 3 no iniciada.
+
+Para repetir el probe desde la raíz, con el simulador indicado arrancado:
+
+```sh
+ROOT=/private/var/folders/q7/5hp4_n6j443d_3099fzbjnf00000gn/T/opencode
+xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library \
+  -target arm64-apple-ios18.5-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  ios-securechat/SecureChatKeyboard/KeyboardExtension/Keyboard/KeyboardView.swift \
+  ios-securechat/SecureChatKeyboard/KeyboardExtension/Shared/Util/KeyboardHitRegions.swift \
+  ios-securechat/Tools/KeyboardHitTestProbe.swift \
+  -o "$ROOT/keyboard-hit-test-probe"
+xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test-probe"
+```

@@ -19,9 +19,7 @@ private class KeyView: UIControl {
     var keyValue: String = ""
     var isSpecial: Bool = false
 
-    /// Extra hit-area expansion (variable per key; space bar gets more)
-    var hitExpandX: CGFloat = 2
-    var hitExpandY: CGFloat = 2
+    weak var keyboardView: KeyboardView?
 
     /// Visual feedback colors (set externally before display)
     var normalBg: UIColor = .white {
@@ -72,11 +70,13 @@ private class KeyView: UIControl {
         // Pre-compute shadowPath — this is THE critical optimization.
         // Without it, CoreAnimation renders shadows offscreen every single frame.
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        keyboardView?.invalidateHitRegions()
     }
 
-    // Expand hit area so adjacent keys share boundaries
+    // Use the same ownership rule for UIControl tracking and keyboard-level routing.
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        return bounds.insetBy(dx: -hitExpandX, dy: -hitExpandY).contains(point)
+        guard let keyboardView else { return false }
+        return keyboardView.hitKey(at: convert(point, to: keyboardView)) === self
     }
 
     // Instant visual feedback — zero-duration color swap via CATransaction
@@ -261,6 +261,9 @@ class KeyboardView: UIView {
     private var globeKey: KeyView?
 
     private let containerStack = UIStackView()
+    private var hitKeysByRow: [[KeyView]] = []
+    private var hitRegions: KeyboardHitRegions?
+    private var hitLayoutBounds: CGRect?
     private var accentOverlay: AccentPopupView?
     private var isBuilt = false
 
@@ -301,6 +304,7 @@ class KeyboardView: UIView {
         accessibilityLabel = "SecureChat Keyboard"
 
         containerStack.axis = .vertical
+        containerStack.distribution = .fillEqually
         containerStack.spacing = 11
         containerStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(containerStack)
@@ -312,11 +316,55 @@ class KeyboardView: UIView {
         ])
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hitLayoutBounds = bounds
+        invalidateHitRegions()
+    }
+
+    fileprivate func invalidateHitRegions() {
+        hitRegions = nil
+    }
+
+    private func rebuildHitRegions() {
+        // Descendants may finish layout after KeyboardView.layoutSubviews returns.
+        // Capture their final frames on the next lookup, never force layout from an event.
+        hitKeysByRow = containerStack.arrangedSubviews.map { row in
+            row.subviews.compactMap { $0 as? KeyView }.sorted { $0.frame.minX < $1.frame.minX }
+        }
+        hitRegions = KeyboardHitRegions(bounds: bounds, keyFrames: hitKeysByRow.map { row in
+            row.map { $0.convert($0.bounds, to: self) }
+        })
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard bounds.contains(point), let hit = super.hitTest(point, with: event) else { return nil }
+        // Preserve overlays (including their accessibility controls) above the keys.
+        if hit !== self && !hit.isDescendant(of: containerStack) { return hit }
+        // Route across row/stack gaps here: a child's expanded pointInside cannot cross its parent.
+        return hitKey(at: point)
+    }
+
+    fileprivate func hitKey(at point: CGPoint) -> KeyView? {
+        guard hitLayoutBounds == bounds, bounds.contains(point) else { return nil }
+        if hitRegions == nil { rebuildHitRegions() }
+        guard let position = hitRegions?.key(at: point) else { return nil }
+        let key = hitKeysByRow[position.row][position.column]
+        let row = containerStack.arrangedSubviews[position.row]
+        guard [self, containerStack, row, key].allSatisfy({
+            !$0.isHidden && $0.isUserInteractionEnabled && $0.alpha > 0.01
+        }) else { return nil }
+        return key
+    }
+
     // -------------------------------------------------------------------------
     // MARK: - Full rebuild (ONLY on mode change: letters/numbers/symbols)
     // -------------------------------------------------------------------------
 
     private func buildKeyboard() {
+        hitRegions = nil
+        hitLayoutBounds = nil
+        hitKeysByRow = []
         containerStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         charKeysByRow = [[], [], []]
         shiftKey = nil; deleteKey = nil; symbolToggleKey = nil
@@ -332,19 +380,18 @@ class KeyboardView: UIView {
         for (ri, row) in rows.enumerated() {
             let rv = UIView()
             rv.translatesAutoresizingMaskIntoConstraints = false
-            rv.heightAnchor.constraint(equalToConstant: 42).isActive = true
             containerStack.addArrangedSubview(rv)
             buildRow(row, rowIndex: ri, in: rv)
         }
 
         let bv = UIView()
         bv.translatesAutoresizingMaskIntoConstraints = false
-        bv.heightAnchor.constraint(equalToConstant: 42).isActive = true
         containerStack.addArrangedSubview(bv)
         buildBottomRow(in: bv)
 
         isBuilt = true
         applyAppearance()
+        setNeedsLayout()
     }
 
     // -------------------------------------------------------------------------
@@ -465,8 +512,6 @@ class KeyboardView: UIView {
         // Space bar
         let sp = makeCharKey(display: "", value: " ", lowered: "")
         sp.accessibilityLabel = "Space"
-        sp.hitExpandX = 8
-        sp.hitExpandY = 6
         let langLabel = UILabel()
         langLabel.text = "ES"
         langLabel.font = .systemFont(ofSize: 14, weight: .regular)
@@ -578,6 +623,7 @@ class KeyboardView: UIView {
 
     private func makeCharKey(display: String, value: String, lowered: String) -> KeyView {
         let kv = KeyView()
+        kv.keyboardView = self
         kv.configure(text: display, value: value,
                      font: .systemFont(ofSize: 25, weight: .light),
                      textColor: keyText, bg: keyBg, pressed: keyPressed,
@@ -599,6 +645,7 @@ class KeyboardView: UIView {
 
     private func makeSpecialKey() -> KeyView {
         let kv = KeyView()
+        kv.keyboardView = self
         kv.isSpecial = true
         kv.pressedBg = specialPressed
 
