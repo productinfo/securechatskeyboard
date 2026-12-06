@@ -6,6 +6,11 @@ import UIKit
 
 @MainActor
 protocol E2EEStripDelegate: AnyObject {
+    func beginOperation() -> KeyboardDeliveryGate.Ticket?
+    func isOperationCurrent(_ ticket: KeyboardDeliveryGate.Ticket) -> Bool
+    func finishOperation(_ ticket: KeyboardDeliveryGate.Ticket, inserting text: String?) -> Bool
+    func contextDidChange()
+    // Legacy synchronous crypto handlers only; future deliveries must finish their ticket.
     func insertIntoHost(_ text: String)
     func requestHeightChange(expanded: Bool)
     func inputDestinationDidChange()
@@ -26,6 +31,7 @@ private class FakeTextField: UIView {
     private let cursor = UIView()
     private var cursorTimer: Timer?
     var onActiveStateChanged: (() -> Void)?
+    var onTextChanged: (() -> Void)?
 
     /// The placeholder text shown when empty.
     var placeholder: String = "" {
@@ -35,6 +41,8 @@ private class FakeTextField: UIView {
     /// The current text content.
     var text: String = "" {
         didSet {
+            // Every assignment is a revision, including identical text and edit/undo.
+            onTextChanged?()
             textLabel.text = text
             placeholderLabel.isHidden = !text.isEmpty
             accessibilityValue = text.isEmpty ? placeholder : text
@@ -174,10 +182,18 @@ class E2EEStripView: UIView {
     // -----------------------------------------------------------------------
 
     private enum ViewMode: Int { case main, addContact, contactList, messages, help, verify }
-    private var currentMode: ViewMode = .main
-    private var chosenContact: Contact?
-    private var currentEncodingMode: EncodingMode = .raw
-    private var pendingEnvelope: MessageEnvelope?
+    private var currentMode: ViewMode = .main {
+        didSet { delegate?.contextDidChange() }
+    }
+    private var chosenContact: Contact? {
+        didSet { delegate?.contextDidChange() }
+    }
+    private var currentEncodingMode: EncodingMode = .raw {
+        didSet { delegate?.contextDidChange() }
+    }
+    private var pendingEnvelope: MessageEnvelope? {
+        didSet { delegate?.contextDidChange() }
+    }
 
     // -----------------------------------------------------------------------
     // 6 container views
@@ -311,6 +327,9 @@ class E2EEStripView: UIView {
         for field in [inputField, firstNameField, lastNameField] {
             field.onActiveStateChanged = { [weak self] in
                 self?.delegate?.inputDestinationDidChange()
+            }
+            field.onTextChanged = { [weak self] in
+                self?.delegate?.contextDidChange()
             }
         }
         showView(.main)

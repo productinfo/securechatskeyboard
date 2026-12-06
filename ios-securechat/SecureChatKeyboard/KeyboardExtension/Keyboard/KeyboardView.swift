@@ -339,6 +339,10 @@ class KeyboardView: UIView {
     private var deleteDisplayLink: CADisplayLink?
     private var deleteState = KeyboardDeleteRepeatState()
 
+    var hasPendingInput: Bool {
+        pressState.pendingID != nil || deleteState.holdID != nil
+    }
+
     // -------------------------------------------------------------------------
     // MARK: - Init
     // -------------------------------------------------------------------------

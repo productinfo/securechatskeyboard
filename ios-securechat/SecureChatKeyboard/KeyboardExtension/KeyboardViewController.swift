@@ -6,6 +6,7 @@ import UIKit
 /// Layout structure:
 ///   - Top: E2EEStripView (encrypt/decrypt controls, contacts, messages)
 ///   - Bottom: KeyboardView (QWERTY Spanish layout with native-like appearance)
+@MainActor
 class KeyboardViewController: UIInputViewController {
 
     // MARK: - UI Components
@@ -26,6 +27,7 @@ class KeyboardViewController: UIInputViewController {
     private var stripHeightConstraint: NSLayoutConstraint!
     private var totalHeightConstraint: NSLayoutConstraint!
     private var inputDocumentIdentifier: UUID?
+    private var deliveryGate = KeyboardDeliveryGate()
 
     // MARK: - Lifecycle
 
@@ -40,11 +42,13 @@ class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        inputDocumentIdentifier = textDocumentProxy.documentIdentifier
+        synchronizeInputDocument()
+        deliveryGate.setVisible(true)
         updateKeyAppearance()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        deliveryGate.setVisible(false)
         keyboardView?.cancelActiveTouches()
         e2eeStrip?.deactivateAllInput()
         super.viewWillDisappear(animated)
@@ -56,20 +60,24 @@ class KeyboardViewController: UIInputViewController {
     }
 
     override func textWillChange(_ textInput: UITextInput?) {
+        deliveryGate.invalidate()
         synchronizeInputDocument()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
+        deliveryGate.invalidate()
         synchronizeInputDocument()
         updateKeyAppearance()
         updateShiftState()
     }
 
     override func selectionWillChange(_ textInput: UITextInput?) {
+        deliveryGate.invalidate()
         synchronizeInputDocument()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
+        deliveryGate.invalidate()
         synchronizeInputDocument()
     }
 
@@ -79,6 +87,7 @@ class KeyboardViewController: UIInputViewController {
         let current = textDocumentProxy.documentIdentifier
         defer { inputDocumentIdentifier = current }
         guard let previous = inputDocumentIdentifier, previous != current else { return true }
+        deliveryGate.invalidate()
         keyboardView?.cancelActiveTouches()
         return false
     }
@@ -191,6 +200,7 @@ protocol KeyboardViewDelegate: AnyObject {
 extension KeyboardViewController: KeyboardViewDelegate {
     func insertText(_ text: String) {
         guard synchronizeInputDocument() else { return }
+        deliveryGate.invalidate()
         if e2eeStrip.isInternalInputActive {
             e2eeStrip.secretInsertText(text)
         } else {
@@ -200,6 +210,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
 
     func deleteBackward() {
         guard synchronizeInputDocument() else { return }
+        deliveryGate.invalidate()
         if e2eeStrip.isInternalInputActive {
             e2eeStrip.secretDeleteBackward()
         } else {
@@ -209,6 +220,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
 
     func insertNewline() {
         guard synchronizeInputDocument() else { return }
+        deliveryGate.invalidate()
         if e2eeStrip.isInternalInputActive {
             // Newline deactivates all internal fields (like "done")
             e2eeStrip.deactivateAllInput()
@@ -221,11 +233,39 @@ extension KeyboardViewController: KeyboardViewDelegate {
 // MARK: - E2EEStripDelegate
 
 extension KeyboardViewController: E2EEStripDelegate {
+    /// Do not start from a draft while a character or delete hold is still pending.
+    func beginOperation() -> KeyboardDeliveryGate.Ticket? {
+        synchronizeInputDocument()
+        guard keyboardView?.hasPendingInput != true else { return nil }
+        return deliveryGate.begin(documentID: textDocumentProxy.documentIdentifier)
+    }
+
+    func isOperationCurrent(_ ticket: KeyboardDeliveryGate.Ticket) -> Bool {
+        synchronizeInputDocument()
+        return deliveryGate.isValid(ticket, documentID: textDocumentProxy.documentIdentifier)
+    }
+
+    func finishOperation(_ ticket: KeyboardDeliveryGate.Ticket, inserting text: String?) -> Bool {
+        synchronizeInputDocument()
+        let proxy = textDocumentProxy
+        // Consume even when a pending press prevents delivery; never cancel that press.
+        guard deliveryGate.finish(ticket, documentID: proxy.documentIdentifier),
+              keyboardView?.hasPendingInput != true else { return false }
+        if let text { proxy.insertText(text) }
+        return true
+    }
+
+    func contextDidChange() {
+        deliveryGate.invalidate()
+    }
+
     func inputDestinationDidChange() {
+        deliveryGate.invalidate()
         keyboardView?.cancelActiveTouches()
     }
 
     func insertIntoHost(_ text: String) {
+        deliveryGate.invalidate()
         keyboardView?.cancelActiveTouches()
         textDocumentProxy.insertText(text)
     }

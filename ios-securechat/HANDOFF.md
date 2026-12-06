@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite unitaria completa más reciente: **74/74 aprobados**. Build Release
+- Suite unitaria completa más reciente: **77/77 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado tras la última corrección.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
@@ -458,6 +458,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Base de tickets aprobada, aún sin integración UI
 
+- Commit: `f891307`.
 - `KeyboardDeliveryGate` mantiene un solo ticket activo por vista.
   Los tickets encapsulan identidad, generación de contexto y documento.
 - Invalidar conserva ocupado hasta que termina la operación; `finish`
@@ -475,6 +476,32 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 - **Siguiente paso:** conectar el gate a contexto y acciones de la tira,
   probar entrega condicionada al host y conservar entradas ante errores;
   después activar el propietario serial con todos sus consumidores.
+
+### 2026-12-06 — Autoridad de entrega conectada y aprobada
+
+- Una instancia de `KeyboardDeliveryGate` en el controlador principal:
+  visibilidad, documento, selección, texto y ediciones propias invalidan
+  los tickets. La tira notifica campo, cada asignación de texto, contacto,
+  encoding, formulario y navegación.
+- `finishOperation` consume solo su ticket antes de insertar al host,
+  sin cambiar al campo interno ni aceptar dos veces el mismo resultado.
+  Con una tecla o borrado pendientes rechaza la entrega y libera el ticket,
+  pero no cancela ese gesto del usuario.
+- Ejecución propia integrada: **77/77 tests** (74 anteriores y 3 nuevos de
+  la tira real), tres probes aprobados y **BUILD SUCCEEDED** Release.
+  El probe del controlador compila también `KeyboardDeliveryGate.swift`;
+  solo backend, tira y proxy son sintéticos. Copias y whitespace correctos.
+- Revisión independiente aprobada: re-derivadas las trazas de contexto,
+  A→B→A observado, ocupación, carácter/borrado pendientes y entrega única.
+- **Todavía sin activación E2EE:** los handlers criptográficos
+  siguen en la ruta síncrona anterior. Los tickets preparan la autoridad
+  contextual; no certifican aún las entregas de esos handlers.
+- Siguiente paso: propietario serial y migración completa de consumidores.
+  Un A→B→A completamente inobservado sigue fuera de garantía. Ninguna
+  prueba aquí verifica touch físico, VoiceOver o un host real.
+- Modern Web Guidance `ime-safe-enter-submit`: adaptación del principio
+  “If the user is composing text, return early.” a pulsaciones pendientes
+  nativas, conservando el gesto en vez de cancelarlo para entregar ciphertext.
 
 ### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
 

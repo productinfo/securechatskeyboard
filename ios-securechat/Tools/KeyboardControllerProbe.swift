@@ -1,6 +1,7 @@
 import UIKit
 
-// Compile with KeyboardViewController.swift, KeyboardView.swift and its two state helpers.
+// Compile with KeyboardViewController.swift, KeyboardView.swift, KeyboardHitRegions.swift,
+// KeyboardPressState.swift and KeyboardDeliveryGate.swift.
 // The E2EE strip, protocol backend and document proxy below are disposable test doubles.
 // This probe never loads the real manager, Keychain, App Group or a host document.
 @MainActor
@@ -12,6 +13,10 @@ final class SignalProtocolManager {
 
 @MainActor
 protocol E2EEStripDelegate: AnyObject {
+    func beginOperation() -> KeyboardDeliveryGate.Ticket?
+    func isOperationCurrent(_ ticket: KeyboardDeliveryGate.Ticket) -> Bool
+    func finishOperation(_ ticket: KeyboardDeliveryGate.Ticket, inserting text: String?) -> Bool
+    func contextDidChange()
     func insertIntoHost(_ text: String)
     func requestHeightChange(expanded: Bool)
     func inputDestinationDidChange()
@@ -30,14 +35,15 @@ final class E2EEStripView: UIView {
 @MainActor
 private final class Document: NSObject, UITextDocumentProxy {
     var text = ""
+    var beforeEdit: (() -> Void)?
     var documentIdentifier = UUID()
     var hasText: Bool { !text.isEmpty }
     var documentContextBeforeInput: String? { text }
     let documentContextAfterInput: String? = nil
     let selectedText: String? = nil
     let documentInputMode: UITextInputMode? = nil
-    func insertText(_ text: String) { self.text += text }
-    func deleteBackward() { if !text.isEmpty { text.removeLast() } }
+    func insertText(_ text: String) { beforeEdit?(); self.text += text }
+    func deleteBackward() { beforeEdit?(); if !text.isEmpty { text.removeLast() } }
     func adjustTextPosition(byCharacterOffset offset: Int) {}
     func setMarkedText(_ markedText: String, selectedRange: NSRange) {}
     func unmarkText() {}
@@ -185,7 +191,171 @@ struct KeyboardControllerProbe {
         precondition(!strip.isInternalInputActive && controller.document.text == "E untouchedq")
         precondition(strip.draft == "secret")
         print("PASS: real controller + keyboard discard stale text/delete, whole batches and same-event sub-batches; reject pending ticks/links, allow fresh events, route ciphertext and cancel changed destinations.")
+        checkDelivery()
         print("Uses fake protocol, strip and document proxy; stable touch IDs, not physical touches or a real host.")
+    }
+
+    private static func checkDelivery() {
+        let controller = Controller()
+        controller.loadViewIfNeeded()
+        precondition(controller.beginOperation() == nil)
+        controller.viewWillAppear(false)
+        guard let keyboard = controller.inputView?.subviews.compactMap({ $0 as? KeyboardView }).first,
+              let strip = controller.inputView?.subviews.compactMap({ $0 as? E2EEStripView }).first else {
+            fatalError("Missing delivery probe views")
+        }
+        controller.view.layoutIfNeeded()
+        keyboard.layoutIfNeeded()
+        let finger = NSObject()
+        let id = ObjectIdentifier(finger)
+        let delete = point("Delete", in: keyboard)
+
+        strip.isInternalInputActive = true
+        controller.insertText("secret")
+        let first = begin(controller)
+        precondition(controller.beginOperation() == nil)
+        precondition(controller.isOperationCurrent(first))
+        precondition(controller.isOperationCurrent(first))
+        precondition(controller.finishOperation(first, inserting: "ciphertext"))
+        precondition(!controller.finishOperation(first, inserting: "duplicate"))
+        precondition(strip.draft == "secret" && controller.document.text == "ciphertext")
+        let current = begin(controller)
+        precondition(!controller.finishOperation(first, inserting: "late"))
+        precondition(controller.beginOperation() == nil)
+        precondition(controller.isOperationCurrent(current))
+        precondition(controller.finishOperation(current, inserting: nil))
+        precondition(!controller.finishOperation(current, inserting: nil))
+        precondition(controller.document.text == "ciphertext")
+
+        // A document mismatch is rejected even without a text/selection callback.
+        let staleDocument = begin(controller)
+        controller.document.documentIdentifier = UUID()
+        precondition(!controller.finishOperation(staleDocument, inserting: "wrong document"))
+        precondition(controller.document.text == "ciphertext")
+        let newDocument = begin(controller)
+        precondition(!controller.finishOperation(staleDocument, inserting: nil))
+        precondition(controller.beginOperation() == nil)
+        precondition(controller.finishOperation(newDocument, inserting: nil))
+
+        let originalDocument = controller.document.documentIdentifier
+        let roundTrip = begin(controller)
+        controller.document.documentIdentifier = UUID()
+        precondition(!controller.isOperationCurrent(roundTrip))
+        controller.document.documentIdentifier = originalDocument
+        controller.selectionDidChange(nil)
+        precondition(!controller.isOperationCurrent(roundTrip))
+        precondition(controller.beginOperation() == nil)
+        precondition(!controller.finishOperation(roundTrip, inserting: "round trip"))
+        precondition(controller.document.text == "ciphertext")
+
+        // Same-document callbacks invalidate tickets but allow the pending character to finish.
+        strip.isInternalInputActive = false
+        let callbacks: [() -> Void] = [
+            { controller.textWillChange(nil) }, { controller.textDidChange(nil) },
+            { controller.selectionWillChange(nil) }, { controller.selectionDidChange(nil) },
+            { controller.contextDidChange() }
+        ]
+        for callback in callbacks {
+            keyboard.setShiftState(uppercase: false)
+            let q = point("q", in: keyboard)
+            let ticket = begin(controller)
+            let before = controller.document.text
+            keyboard.textPressBegan(id: id, at: q)
+            callback()
+            precondition(!controller.isOperationCurrent(ticket))
+            precondition(keyboard.hasPendingInput)
+            precondition(!controller.finishOperation(ticket, inserting: "stale"))
+            keyboard.textPressEnded(id: id, at: q)
+            precondition(controller.document.text == before + "q")
+        }
+
+        // Own edits must invalidate before the proxy is called, not only after callbacks arrive.
+        let edits: [() -> Void] = [
+            { controller.insertText("typed") }, { controller.deleteBackward() },
+            { controller.insertNewline() }, { controller.insertIntoHost("legacy") }
+        ]
+        for edit in edits {
+            let ticket = begin(controller)
+            var invalidAtEdit = false
+            controller.document.beforeEdit = { invalidAtEdit = !controller.isOperationCurrent(ticket) }
+            edit()
+            controller.document.beforeEdit = nil
+            precondition(invalidAtEdit && !controller.isOperationCurrent(ticket))
+            let afterEdit = controller.document.text
+            precondition(!controller.finishOperation(ticket, inserting: "stale"))
+            precondition(controller.document.text == afterEdit)
+        }
+        let internalEdits: [() -> Void] = [
+            { controller.insertText("typed") }, { controller.deleteBackward() },
+            { controller.insertNewline() }
+        ]
+        for edit in internalEdits {
+            strip.isInternalInputActive = true
+            let ticket = begin(controller)
+            edit()
+            precondition(!controller.isOperationCurrent(ticket))
+            precondition(!controller.finishOperation(ticket, inserting: nil))
+        }
+
+        // An internal destination change also invalidates the operation and cancels held input.
+        keyboard.setShiftState(uppercase: false)
+        let q = point("q", in: keyboard)
+        let destination = begin(controller)
+        keyboard.textPressBegan(id: id, at: q)
+        controller.inputDestinationDidChange()
+        precondition(!keyboard.hasPendingInput && !controller.isOperationCurrent(destination))
+        precondition(!controller.finishOperation(destination, inserting: nil))
+        keyboard.textPressEnded(id: id, at: q)
+
+        // A finish consumes its job without stealing an unconfirmed character, even for nil output.
+        strip.isInternalInputActive = true
+        for output in [String?.some("premature ciphertext"), nil] {
+            keyboard.setShiftState(uppercase: false)
+            let ticket = begin(controller)
+            let draft = strip.draft
+            let host = controller.document.text
+            keyboard.textPressBegan(id: id, at: q)
+            precondition(controller.beginOperation() == nil)
+            precondition(controller.isOperationCurrent(ticket))
+            precondition(!controller.finishOperation(ticket, inserting: output))
+            precondition(!controller.isOperationCurrent(ticket) && keyboard.hasPendingInput)
+            precondition(strip.draft == draft && controller.document.text == host)
+            keyboard.textPressEnded(id: id, at: q)
+            precondition(strip.draft == draft + "q" && controller.document.text == host)
+            precondition(controller.finishOperation(begin(controller), inserting: nil))
+        }
+
+        strip.isInternalInputActive = false
+        controller.document.text = "delete"
+        let heldDelete = begin(controller)
+        keyboard.deletePressBegan(id: id, at: delete, timestamp: 100)
+        precondition(controller.beginOperation() == nil && keyboard.hasPendingInput)
+        precondition(!controller.finishOperation(heldDelete, inserting: "stale"))
+        precondition(keyboard.hasPendingInput && controller.document.text == "delet")
+        keyboard.deleteRepeatTick(id: id, timestamp: 100.41)
+        precondition(controller.document.text == "dele")
+        keyboard.deletePressEnded(id: id)
+        precondition(!keyboard.hasPendingInput)
+
+        let hidden = begin(controller)
+        controller.viewWillDisappear(false)
+        precondition(controller.beginOperation() == nil && !controller.isOperationCurrent(hidden))
+        precondition(!controller.finishOperation(hidden, inserting: "hidden"))
+        controller.viewWillAppear(false)
+        let reappearing = begin(controller)
+        controller.viewWillDisappear(false)
+        controller.viewWillAppear(false)
+        precondition(controller.beginOperation() == nil && !controller.isOperationCurrent(reappearing))
+        precondition(!controller.finishOperation(reappearing, inserting: "reappeared"))
+        precondition(controller.finishOperation(begin(controller), inserting: nil))
+        precondition(controller.document.text == "dele")
+        controller.viewWillDisappear(false)
+        print("PASS: delivery authority rejects hidden/busy/stale operations, observes document/context revisions, inserts into host exactly once, consumes nil completions and preserves pending text/delete input.")
+    }
+
+    private static func begin(_ controller: Controller) -> KeyboardDeliveryGate.Ticket {
+        guard let ticket = controller.beginOperation() else { fatalError("Expected accepted operation") }
+        return ticket
     }
 
     private static func point(_ label: String, in keyboard: KeyboardView) -> CGPoint {
