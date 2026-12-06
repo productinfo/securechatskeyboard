@@ -25,6 +25,7 @@ class KeyboardViewController: UIInputViewController {
 
     private var stripHeightConstraint: NSLayoutConstraint!
     private var totalHeightConstraint: NSLayoutConstraint!
+    private var inputDocumentIdentifier: UUID?
 
     // MARK: - Lifecycle
 
@@ -39,7 +40,14 @@ class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        inputDocumentIdentifier = textDocumentProxy.documentIdentifier
         updateKeyAppearance()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        keyboardView?.cancelActiveTouches()
+        e2eeStrip?.deactivateAllInput()
+        super.viewWillDisappear(animated)
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -48,12 +56,31 @@ class KeyboardViewController: UIInputViewController {
     }
 
     override func textWillChange(_ textInput: UITextInput?) {
-        // Called when the text is about to change
+        synchronizeInputDocument()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
+        synchronizeInputDocument()
         updateKeyAppearance()
         updateShiftState()
+    }
+
+    override func selectionWillChange(_ textInput: UITextInput?) {
+        synchronizeInputDocument()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        synchronizeInputDocument()
+    }
+
+    /// Cancel held input only when the destination changes, not for our own edits.
+    @discardableResult
+    private func synchronizeInputDocument() -> Bool {
+        let current = textDocumentProxy.documentIdentifier
+        defer { inputDocumentIdentifier = current }
+        guard let previous = inputDocumentIdentifier, previous != current else { return true }
+        keyboardView?.cancelActiveTouches()
+        return false
     }
 
     // MARK: - UI Setup
@@ -152,6 +179,7 @@ class KeyboardViewController: UIInputViewController {
 
 // MARK: - KeyboardViewDelegate
 
+@MainActor
 protocol KeyboardViewDelegate: AnyObject {
     func insertText(_ text: String)
     func deleteBackward()
@@ -162,6 +190,7 @@ protocol KeyboardViewDelegate: AnyObject {
 
 extension KeyboardViewController: KeyboardViewDelegate {
     func insertText(_ text: String) {
+        guard synchronizeInputDocument() else { return }
         if e2eeStrip.isInternalInputActive {
             e2eeStrip.secretInsertText(text)
         } else {
@@ -170,6 +199,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
     }
 
     func deleteBackward() {
+        guard synchronizeInputDocument() else { return }
         if e2eeStrip.isInternalInputActive {
             e2eeStrip.secretDeleteBackward()
         } else {
@@ -178,6 +208,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
     }
 
     func insertNewline() {
+        guard synchronizeInputDocument() else { return }
         if e2eeStrip.isInternalInputActive {
             // Newline deactivates all internal fields (like "done")
             e2eeStrip.deactivateAllInput()
@@ -190,11 +221,17 @@ extension KeyboardViewController: KeyboardViewDelegate {
 // MARK: - E2EEStripDelegate
 
 extension KeyboardViewController: E2EEStripDelegate {
+    func inputDestinationDidChange() {
+        keyboardView?.cancelActiveTouches()
+    }
+
     func insertIntoHost(_ text: String) {
+        keyboardView?.cancelActiveTouches()
         textDocumentProxy.insertText(text)
     }
 
     func requestHeightChange(expanded: Bool) {
+        keyboardView?.cancelActiveTouches()
         let stripH = expanded ? stripExpandedHeight : stripCollapsedHeight
         let totalH = stripH + keyboardHeight
 

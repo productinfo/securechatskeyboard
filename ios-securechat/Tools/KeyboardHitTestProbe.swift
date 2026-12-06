@@ -1,6 +1,6 @@
 import UIKit
 
-// Standalone simulator probe: compile with KeyboardView.swift and KeyboardHitRegions.swift.
+// Standalone simulator probe: compile with KeyboardView.swift, KeyboardHitRegions.swift and KeyboardPressState.swift.
 // Mirrors the keyboard delegate only; it never loads protocol state or accesses a host document.
 @MainActor
 protocol KeyboardViewDelegate: AnyObject {
@@ -78,11 +78,11 @@ struct KeyboardHitTestProbe {
             let hit = keyboard.hitTest(gap, with: nil) as! UIControl
             precondition(hit === q)
             let before = delegate.inserted.count
-            invokeRegisteredActions(on: hit, keyboard: keyboard)
+            precondition(hit.accessibilityActivate())
             precondition(delegate.inserted.count == before + 1 && delegate.inserted.last == "q")
         }
-        print("PASS: \(sampleCount) UIKit samples with exactly one pointInside owner, same-instance width/mode changes, before-layout nil, bounds and gap target-actions.")
-        print("Direct registered-selector calls are not UIControl event dispatch, physical touches or a VoiceOver test.")
+        print("PASS: \(sampleCount) UIKit samples with exactly one pointInside owner, same-instance width/mode changes, before-layout nil, bounds and gap accessibility activation.")
+        print("Direct selectors/accessibilityActivate are not UIControl event dispatch, physical touches or a VoiceOver test.")
     }
 
     private static func invokeRegisteredActions(on key: UIControl, keyboard: KeyboardView) {

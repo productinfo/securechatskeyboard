@@ -12,12 +12,14 @@ import UIKit
 /// 3. layer.shouldRasterize = true lets GPU cache the composited key as a bitmap
 /// 4. isOpaque = true skips unnecessary alpha blending
 /// 5. Icon UIImageView is reused (not recreated) on shift state changes
-/// 6. touchDown fires character immediately — visual feedback is decoupled from text insertion
+/// 6. Immediate press feedback is independent of text confirmation
 private class KeyView: UIControl {
 
     let label = UILabel()
     var keyValue: String = ""
+    var unshiftedValue: String = ""
     var isSpecial: Bool = false
+    var isDelete: Bool = false
 
     weak var keyboardView: KeyboardView?
 
@@ -52,7 +54,7 @@ private class KeyView: UIControl {
         layer.shouldRasterize = true
         layer.rasterizationScale = UIScreen.main.scale
 
-        // Multi-touch: allow rapid two-finger typing
+        // Text/delete keys opt into multi-touch; other specials retain UIControl tracking.
         isExclusiveTouch = false
         isMultipleTouchEnabled = false
 
@@ -77,6 +79,63 @@ private class KeyView: UIControl {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard let keyboardView else { return false }
         return keyboardView.hitKey(at: convert(point, to: keyboardView)) === self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let keyboardView,
+              let timestamp = event?.timestamp ?? touches.map(\.timestamp).min(),
+              keyboardView.beginPressEvent(timestamp: timestamp) else { return }
+        // Register the event before special-key actions dispatched by UIControl can cancel it.
+        guard !isSpecial || isDelete else { return super.touchesBegan(touches, with: event) }
+        let samples = touches.map {
+            KeyboardView.PressSample(id: ObjectIdentifier($0), point: $0.location(in: keyboardView),
+                                     timestamp: $0.timestamp)
+        }
+        keyboardView.pressesBegan(samples, kind: isDelete ? .delete : .text, eventTimestamp: timestamp)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isSpecial || isDelete else { return super.touchesMoved(touches, with: event) }
+        guard let keyboardView else { return }
+        for touch in touches {
+            if isDelete {
+                keyboardView.deletePressMoved(id: ObjectIdentifier(touch), at: touch.location(in: keyboardView))
+            } else {
+                keyboardView.textPressMoved(id: ObjectIdentifier(touch), at: touch.location(in: keyboardView))
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isSpecial || isDelete else { return super.touchesEnded(touches, with: event) }
+        guard let keyboardView else { return }
+        for touch in touches {
+            if isDelete {
+                keyboardView.deletePressEnded(id: ObjectIdentifier(touch))
+            } else {
+                keyboardView.textPressEnded(id: ObjectIdentifier(touch), at: touch.location(in: keyboardView))
+            }
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isSpecial || isDelete else { return super.touchesCancelled(touches, with: event) }
+        for touch in touches {
+            if isDelete {
+                keyboardView?.deletePressEnded(id: ObjectIdentifier(touch))
+            } else {
+                keyboardView?.textPressCancelled(id: ObjectIdentifier(touch))
+            }
+        }
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled, isUserInteractionEnabled else { return false }
+        return keyboardView?.activateKey(self) ?? false
+    }
+
+    @objc func accentTimerFired(_ timer: Timer) {
+        keyboardView?.accentTimerFired(timer)
     }
 
     // Instant visual feedback — zero-duration color swap via CATransaction
@@ -266,20 +325,19 @@ class KeyboardView: UIView {
     private var hitLayoutBounds: CGRect?
     private var accentOverlay: AccentPopupView?
     private var isBuilt = false
+    private var pressState = KeyboardPressState()
+    private var pendingKey: KeyView?
+    private var pendingUppercase = false
+    private var accentTimer: Timer?
+    private var touchCancellationGeneration: UInt64 = 0
+    private var beganEvent: (timestamp: TimeInterval, generation: UInt64)?
 
     // -------------------------------------------------------------------------
     // MARK: - Delete repeat (CADisplayLink -- frame-synced, jitter-free)
     // -------------------------------------------------------------------------
 
     private var deleteDisplayLink: CADisplayLink?
-    private var deleteStartTime: CFTimeInterval = 0
-    private var lastDeleteTime: CFTimeInterval = 0
-    private var deleteCount: Int = 0
-
-    /// Initial delay before repeat starts (matches native iOS keyboard)
-    private let deleteInitialDelay: CFTimeInterval = 0.4
-    /// Base interval between deletes (accelerates over time)
-    private let deleteBaseInterval: CFTimeInterval = 0.1
+    private var deleteState = KeyboardDeleteRepeatState()
 
     // -------------------------------------------------------------------------
     // MARK: - Init
@@ -318,8 +376,14 @@ class KeyboardView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let hitLayoutBounds, hitLayoutBounds != bounds { cancelActiveTouches() }
         hitLayoutBounds = bounds
         invalidateHitRegions()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { cancelActiveTouches() }
     }
 
     fileprivate func invalidateHitRegions() {
@@ -468,12 +532,9 @@ class KeyboardView: UIView {
         // Delete on right of row 2
         if rowIndex == 2 {
             let dk = makeSpecialKey()
+            dk.isDelete = true
+            dk.isMultipleTouchEnabled = true
             dk.setImage("delete.left", pointSize: 18, tint: keyText)
-            dk.addTarget(self, action: #selector(deleteTapped), for: .touchDown)
-            let lp = UILongPressGestureRecognizer(target: self, action: #selector(deleteLongPress(_:)))
-            lp.minimumPressDuration = 0.25
-            lp.cancelsTouchesInView = false
-            dk.addGestureRecognizer(lp)
             deleteKey = dk
             views.append(dk)
         }
@@ -624,21 +685,12 @@ class KeyboardView: UIView {
     private func makeCharKey(display: String, value: String, lowered: String) -> KeyView {
         let kv = KeyView()
         kv.keyboardView = self
+        kv.unshiftedValue = lowered.isEmpty ? value : lowered
+        kv.isMultipleTouchEnabled = true
         kv.configure(text: display, value: value,
                      font: .systemFont(ofSize: 25, weight: .light),
                      textColor: keyText, bg: keyBg, pressed: keyPressed,
                      shadow: shadowAlpha, isDark: isDarkMode)
-
-        // Fire character on touchDown for instant feel
-        kv.addTarget(self, action: #selector(charKeyDown(_:)), for: .touchDown)
-
-        // Long press for accents
-        if accentMap[lowered] != nil {
-            let lp = UILongPressGestureRecognizer(target: self, action: #selector(accentLongPress(_:)))
-            lp.minimumPressDuration = 0.35
-            lp.cancelsTouchesInView = false
-            kv.addGestureRecognizer(lp)
-        }
 
         return kv
     }
@@ -712,15 +764,131 @@ class KeyboardView: UIView {
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Actions (fire on touchDown for instant response)
+    // MARK: - Text presses (selection on down/move, confirmation on up/rollover)
     // -------------------------------------------------------------------------
 
-    @objc private func charKeyDown(_ sender: KeyView) {
-        let text = sender.keyValue
-        guard !text.isEmpty else {
-            delegate?.insertText(" ")
+    struct PressSample {
+        let id: ObjectIdentifier
+        let point: CGPoint
+        let timestamp: TimeInterval
+    }
+
+    enum PressKind { case text, delete }
+
+    func beginPressEvent(timestamp: TimeInterval) -> Bool {
+        if let beganEvent, timestamp <= beganEvent.timestamp {
+            return timestamp == beganEvent.timestamp && beganEvent.generation == touchCancellationGeneration
+        }
+        beganEvent = (timestamp, touchCancellationGeneration)
+        return true
+    }
+
+    func pressesBegan(_ samples: [PressSample], kind: PressKind, eventTimestamp: TimeInterval) {
+        guard beginPressEvent(timestamp: eventTimestamp) else { return }
+        let generation = touchCancellationGeneration
+        for sample in samples.sorted(by: { $0.timestamp < $1.timestamp }) {
+            // A reentrant destination cancellation invalidates the remainder of this UIKit batch.
+            guard generation == touchCancellationGeneration else { return }
+            switch kind {
+            case .text:
+                textPressBegan(id: sample.id, at: sample.point)
+            case .delete:
+                deletePressBegan(id: sample.id, at: sample.point, timestamp: sample.timestamp)
+            }
+        }
+    }
+
+    func textPressBegan(id: ObjectIdentifier, at point: CGPoint) {
+        guard !pressState.isActive(id), let key = hitKey(at: point), !key.isSpecial else { return }
+        let previous = pressState.begin(id)
+        clearPendingFeedback()
+        commitText(previous)
+        // Rollover may have consumed one-shot shift; capture the next finger only afterwards.
+        guard pressState.pendingID == id else { return }
+        pendingUppercase = mode == .letters && isUppercase
+        textPressMoved(id: id, at: point)
+    }
+
+    func textPressMoved(id: ObjectIdentifier, at point: CGPoint) {
+        guard pressState.pendingID == id else { return }
+        guard hitLayoutBounds == bounds else {
+            cancelActiveTouches()
             return
         }
+        guard bounds.contains(point) else {
+            clearPendingFeedback()
+            pressState.select(nil, for: id)
+            return
+        }
+        if let popup = accentOverlay {
+            popup.highlightAccent(at: convert(point, to: popup))
+            pressState.select(popup.selectedAccent(), for: id)
+            return
+        }
+        let hit = hitKey(at: point)
+        let key = hit?.isSpecial == false ? hit : nil
+        if pendingKey !== key {
+            clearPendingFeedback()
+            pendingKey = key
+            key?.isHighlighted = true
+            if let key, accentMap[key.unshiftedValue] != nil {
+                let timer = Timer(timeInterval: 0.35, target: key,
+                                  selector: #selector(KeyView.accentTimerFired(_:)), userInfo: nil, repeats: false)
+                accentTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        let text = key.map { pendingUppercase ? $0.unshiftedValue.uppercased() : $0.unshiftedValue }
+        pressState.select(text, for: id)
+    }
+
+    func textPressEnded(id: ObjectIdentifier, at point: CGPoint) {
+        if pressState.pendingID == id {
+            textPressMoved(id: id, at: point)
+            let text = pressState.end(id)
+            clearPendingFeedback()
+            commitText(text)
+        } else {
+            _ = pressState.end(id)
+        }
+    }
+
+    func textPressCancelled(id: ObjectIdentifier) {
+        if pressState.pendingID == id { clearPendingFeedback() }
+        pressState.cancel(id)
+    }
+
+    private func clearPendingFeedback() {
+        accentTimer?.invalidate()
+        accentTimer = nil
+        pendingKey?.isHighlighted = false
+        pendingKey = nil
+        hideAccentPopup()
+    }
+
+    private func cancelPendingText() {
+        pressState.cancelAll()
+        clearPendingFeedback()
+    }
+
+    func cancelActiveTouches() {
+        touchCancellationGeneration &+= 1
+        cancelPendingText()
+        stopDeleteRepeat()
+        for row in containerStack.arrangedSubviews {
+            for key in row.subviews.compactMap({ $0 as? KeyView }) {
+                key.isHighlighted = false
+                // Discard any pending shift double-tap along with the active presses.
+                for recognizer in key.gestureRecognizers ?? [] {
+                    recognizer.isEnabled = false
+                    recognizer.isEnabled = true
+                }
+            }
+        }
+    }
+
+    private func commitText(_ text: String?) {
+        guard let text, !text.isEmpty else { return }
         delegate?.insertText(text)
 
         // Auto-lowercase after typing (unless caps lock)
@@ -728,6 +896,29 @@ class KeyboardView: UIView {
             isUppercase = false
             updateLabelsForCase()
         }
+    }
+
+    fileprivate func activateKey(_ key: KeyView) -> Bool {
+        guard key.isDescendant(of: self), !key.isHidden else { return false }
+        if !key.isSpecial {
+            cancelActiveTouches()
+            commitText(key.keyValue)
+        } else if key === shiftKey {
+            shiftTapped(key)
+        } else if key === deleteKey {
+            deleteTapped(key)
+        } else if key === modeToggleKey {
+            numberToggleTapped(key)
+        } else if key === symbolToggleKey {
+            symbolToggleTapped(key)
+        } else if key === returnKey {
+            returnTapped(key)
+        } else if key === globeKey, delegate?.needsInputModeSwitchKey == true {
+            globeTapped(key)
+        } else {
+            return false
+        }
+        return true
     }
 
     @objc private func shiftTapped(_ sender: KeyView) {
@@ -743,78 +934,62 @@ class KeyboardView: UIView {
     }
 
     @objc private func deleteTapped(_ sender: KeyView) {
+        cancelActiveTouches()
         delegate?.deleteBackward()
     }
 
     // -------------------------------------------------------------------------
-    // MARK: - Delete long press (CADisplayLink -- frame-synced, accelerating)
+    // MARK: - Delete hold (one delete per eligible display-link tick)
     // -------------------------------------------------------------------------
 
-    @objc private func deleteLongPress(_ gesture: UILongPressGestureRecognizer) {
-        switch gesture.state {
-        case .began:
-            startDeleteRepeat()
-        case .ended, .cancelled:
-            stopDeleteRepeat()
-        default: break
-        }
+    func deletePressBegan(id: ObjectIdentifier, at point: CGPoint, timestamp: TimeInterval) {
+        guard let key = hitKey(at: point), key === deleteKey,
+              deleteState.begin(id, at: timestamp) else { return }
+        cancelPendingText()
+        key.isHighlighted = true
+        let link = CADisplayLink(target: self, selector: #selector(deleteDisplayLinkFired(_:)))
+        deleteDisplayLink = link
+        link.add(to: .main, forMode: .common)
+        // No arming/restart after the delegate: it may cancel reentrantly on a destination change.
+        delegate?.deleteBackward()
     }
 
-    private func startDeleteRepeat() {
-        stopDeleteRepeat()
-        deleteStartTime = CACurrentMediaTime()
-        lastDeleteTime = deleteStartTime
-        deleteCount = 0
+    func deletePressMoved(id: ObjectIdentifier, at point: CGPoint) {
+        guard deleteState.holdID == id else { return }
+        if hitKey(at: point) !== deleteKey { stopDeleteRepeat() }
+    }
 
-        let link = CADisplayLink(target: self, selector: #selector(deleteDisplayLinkFired(_:)))
-        link.add(to: .main, forMode: .common) // .common survives scroll events
-        deleteDisplayLink = link
+    func deletePressEnded(id: ObjectIdentifier) {
+        guard deleteState.end(id) else { return }
+        stopDeleteRepeat()
     }
 
     private func stopDeleteRepeat() {
         deleteDisplayLink?.invalidate()
         deleteDisplayLink = nil
-        deleteCount = 0
+        deleteState.cancel()
+        deleteKey?.isHighlighted = false
     }
 
     @objc private func deleteDisplayLinkFired(_ link: CADisplayLink) {
-        let now = link.timestamp
-        let elapsed = now - deleteStartTime
-
-        // Wait for initial delay
-        guard elapsed >= deleteInitialDelay else { return }
-
-        // Accelerating interval: starts at 0.1s, decreases to 0.03s minimum
-        let interval = max(0.03, deleteBaseInterval - Double(deleteCount) * 0.005)
-
-        guard now - lastDeleteTime >= interval else { return }
-
-        // After 1.5s of holding, switch to word-at-a-time deletion
-        if elapsed > 1.5 {
-            deleteWordBackward()
-        } else {
-            delegate?.deleteBackward()
-        }
-
-        lastDeleteTime = now
-        deleteCount += 1
+        guard deleteDisplayLink === link, let id = deleteState.holdID else { return }
+        deleteRepeatTick(id: id, timestamp: link.timestamp)
     }
 
-    /// Delete one word backward (like native iOS long-press delete acceleration)
-    private func deleteWordBackward() {
-        // The delegate routes through textDocumentProxy or internal field.
-        // For word deletion, we delete character by character until we hit a word boundary.
-        // This keeps compatibility with both textDocumentProxy and internal field routing.
-        delegate?.deleteBackward()
-        delegate?.deleteBackward()
+    func deleteRepeatTick(id: ObjectIdentifier, timestamp: TimeInterval) {
+        guard deleteDisplayLink != nil, deleteState.tick(id, at: timestamp) else { return }
         delegate?.deleteBackward()
     }
 
     @objc private func returnTapped(_ sender: KeyView) {
+        let highlighted = sender.isHighlighted
+        cancelActiveTouches()
+        sender.isHighlighted = highlighted
         delegate?.insertNewline()
     }
 
     @objc private func numberToggleTapped(_ sender: KeyView) {
+        cancelActiveTouches()
         if mode == .letters {
             mode = .numbers
         } else {
@@ -826,11 +1001,13 @@ class KeyboardView: UIView {
     }
 
     @objc private func symbolToggleTapped(_ sender: KeyView) {
+        cancelActiveTouches()
         mode = (mode == .numbers) ? .symbols : .numbers
         buildKeyboard()
     }
 
     @objc private func globeTapped(_ sender: KeyView) {
+        cancelActiveTouches()
         delegate?.advanceToNextInputMode()
     }
 
@@ -838,45 +1015,38 @@ class KeyboardView: UIView {
     // MARK: - Accent Long Press
     // -------------------------------------------------------------------------
 
-    @objc private func accentLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard let kv = gesture.view as? KeyView else { return }
-        let lowered = kv.keyValue.lowercased()
-        guard var accents = accentMap[lowered] else { return }
-        if isUppercase || isCapsLock { accents = accents.map { $0.uppercased() } }
-
-        switch gesture.state {
-        case .began:
-            showAccentPopup(from: kv, accents: accents)
-        case .changed:
-            let loc = gesture.location(in: accentOverlay)
-            accentOverlay?.highlightAccent(at: loc)
-        case .ended:
-            if let selected = accentOverlay?.selectedAccent() {
-                delegate?.insertText(selected)
-                if isUppercase && !isCapsLock && mode == .letters {
-                    isUppercase = false
-                    updateLabelsForCase()
-                }
-            }
-            hideAccentPopup()
-        case .cancelled, .failed:
-            hideAccentPopup()
-        default: break
+    fileprivate func accentTimerFired(_ timer: Timer) {
+        guard timer === accentTimer, let id = pressState.pendingID, let key = pendingKey,
+              var accents = accentMap[key.unshiftedValue] else { return }
+        guard hitLayoutBounds == bounds else {
+            cancelActiveTouches()
+            return
         }
+        accentTimer = nil
+        if pendingUppercase { accents = accents.map { $0.uppercased() } }
+        showAccentPopup(from: key, accents: accents)
+        pressState.select(accents.first, for: id)
     }
 
     private func showAccentPopup(from key: KeyView, accents: [String]) {
         hideAccentPopup()
-        let popup = AccentPopupView(accents: accents, keyBg: keyBg, keyText: keyText, isDark: isDarkMode)
-        popup.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(popup)
+        guard bounds.width > 8, bounds.height > 8 else { return }
+        let popup = AccentPopupView(accents: accents, keyBg: keyBg, keyText: keyText, isDark: isDarkMode) { [weak self] popup, text in
+            guard let self, self.accentOverlay === popup else { return false }
+            self.cancelActiveTouches()
+            self.commitText(text)
+            return true
+        }
         let frame = key.convert(key.bounds, to: self)
-        NSLayoutConstraint.activate([
-            popup.bottomAnchor.constraint(equalTo: topAnchor, constant: frame.minY - 4),
-            popup.centerXAnchor.constraint(equalTo: leadingAnchor, constant: frame.midX),
-            popup.heightAnchor.constraint(equalToConstant: 52),
-        ])
+        let width = min(CGFloat(accents.count) * 36 + 8, bounds.width - 8)
+        let height = min(52, bounds.height - 8)
+        let x = min(max(frame.midX - width / 2, bounds.minX + 4), bounds.maxX - width - 4)
+        let above = frame.minY - height - 4
+        let y = above >= bounds.minY + 4 ? above : min(frame.maxY + 4, bounds.maxY - height - 4)
+        popup.frame = CGRect(x: x, y: y, width: width, height: height)
         accentOverlay = popup
+        addSubview(popup)
+        popup.layoutIfNeeded()
     }
 
     private func hideAccentPopup() {
@@ -912,6 +1082,7 @@ class KeyboardView: UIView {
     // -------------------------------------------------------------------------
 
     deinit {
+        accentTimer?.invalidate()
         stopDeleteRepeat()
     }
 }
@@ -920,17 +1091,31 @@ class KeyboardView: UIView {
 // MARK: - AccentPopupView
 // =============================================================================
 
+private class AccentLabel: UILabel {
+    var activate: (() -> Bool)?
+
+    override func accessibilityActivate() -> Bool {
+        guard let activate else { return false }
+        return activate()
+    }
+}
+
 private class AccentPopupView: UIView {
 
     private var accentLabels: [UILabel] = []
     private let accents: [String]
+    private let keyText: UIColor
     private var highlightedIndex: Int = -1
 
-    init(accents: [String], keyBg: UIColor, keyText: UIColor, isDark: Bool) {
+    init(accents: [String], keyBg: UIColor, keyText: UIColor, isDark: Bool,
+         onSelect: @escaping (AccentPopupView, String) -> Bool) {
         self.accents = accents
+        self.keyText = keyText
         super.init(frame: .zero)
         backgroundColor = keyBg
         layer.cornerRadius = 8
+        // The owning finger selects by coordinates; other fingers still hit the keyboard below.
+        isUserInteractionEnabled = false
 
         // Pre-computed shadow path for accent popup
         layer.shadowColor = UIColor.black.cgColor
@@ -950,10 +1135,12 @@ private class AccentPopupView: UIView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
         ])
-        widthAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(accents.count) * 36 + 8).isActive = true
-
         for a in accents {
-            let lbl = UILabel()
+            let lbl = AccentLabel()
+            lbl.activate = { [weak self] in
+                guard let self else { return false }
+                return onSelect(self, a)
+            }
             lbl.text = a
             lbl.textAlignment = .center
             lbl.font = .systemFont(ofSize: 22, weight: .regular)
@@ -969,6 +1156,9 @@ private class AccentPopupView: UIView {
 
         isAccessibilityElement = false
         accessibilityLabel = "Accent options"
+        highlightedIndex = 0
+        accentLabels.first?.backgroundColor = .systemBlue
+        accentLabels.first?.textColor = .white
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -987,6 +1177,7 @@ private class AccentPopupView: UIView {
                 if highlightedIndex != i {
                     if highlightedIndex >= 0 && highlightedIndex < accentLabels.count {
                         accentLabels[highlightedIndex].backgroundColor = .clear
+                        accentLabels[highlightedIndex].textColor = keyText
                     }
                     lbl.backgroundColor = .systemBlue
                     lbl.textColor = .white

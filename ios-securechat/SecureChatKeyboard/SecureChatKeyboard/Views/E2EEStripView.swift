@@ -4,9 +4,11 @@ import UIKit
 // MARK: - Delegate
 // ---------------------------------------------------------------------------
 
+@MainActor
 protocol E2EEStripDelegate: AnyObject {
     func insertIntoHost(_ text: String)
     func requestHeightChange(expanded: Bool)
+    func inputDestinationDidChange()
 }
 
 // ---------------------------------------------------------------------------
@@ -23,6 +25,7 @@ private class FakeTextField: UIView {
     private let placeholderLabel = UILabel()
     private let cursor = UIView()
     private var cursorTimer: Timer?
+    var onActiveStateChanged: (() -> Void)?
 
     /// The placeholder text shown when empty.
     var placeholder: String = "" {
@@ -41,6 +44,7 @@ private class FakeTextField: UIView {
     /// Whether this field is "active" (receiving key input).
     var isActive: Bool = false {
         didSet {
+            if oldValue != isActive { onActiveStateChanged?() }
             cursor.isHidden = !isActive
             if isActive {
                 layer.borderColor = UIColor.systemBlue.cgColor
@@ -304,6 +308,11 @@ class E2EEStripView: UIView {
         buildMessagesView()
         buildHelpView()
         buildVerifyView()
+        for field in [inputField, firstNameField, lastNameField] {
+            field.onActiveStateChanged = { [weak self] in
+                self?.delegate?.inputDestinationDidChange()
+            }
+        }
         showView(.main)
     }
 

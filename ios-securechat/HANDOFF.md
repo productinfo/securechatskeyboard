@@ -66,7 +66,7 @@ total con todos los historiales a partir de un solo fixture.
 ### 2. Corregir sensibilidad y respuesta del teclado
 
 - [x] Superficie táctil sin huecos ni solapamientos arbitrarios.
-- [ ] Seguimiento por dedo, rollover y una sola confirmación; deslizamiento
+- [x] Seguimiento por dedo, rollover y una sola confirmación; deslizamiento
   correctivo y acentos sin caracteres duplicados.
 - [ ] Borrado repetido con una sola espera y cancelación al cambiar destino
   o desaparecer el teclado.
@@ -401,6 +401,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Revisión cerrada; base de estado aprobada
 
+- Base de estado y tests: commit `7bb7518`.
 - Corregida la continuación por generación compartida de evento.
   `touchesBegan` registra `UIEvent.timestamp` antes de despachar tanto texto
   como especiales. Cancelar invalida iteraciones y sublotes de otras
@@ -417,6 +418,27 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
   un estado intermedio inseguro.
 - Sin cambios de protocolo/PQXDH ni wire format. Siguen pendientes
   validación física/VoiceOver y trabajo E2EE fuera del hilo UI.
+
+### 2026-12-06 — Integración de pulsaciones y destinos aprobada
+
+- Conectados los estados a `KeyView` y `KeyboardViewController`.
+  Texto/espacio se confirman al levantar o por rollover; la selección
+  capturada conserva mayúsculas y no duplica la base al elegir acentos.
+- Cancelación idempotente y reentrante en cambio de documento, campo
+  interno, modo, tamaño y desaparición. Delegados UI aislados en main.
+- Borrado asociado al dedo y al display link vigente, una emisión por paso;
+  ninguna continuación del evento cancelado puede rearmarlo.
+- `KeyboardDestinationTests` ejercita las tres entradas internas reales.
+  Los probes añaden handlers UIKit, acentos, activación accesible directa
+  y controlador+teclado reales con proxy/backend/tira sintéticos.
+- Evidencia aprobada: **60/60 tests**, probes `KeyboardHitTestProbe`,
+  `KeyboardPressProbe` y `KeyboardControllerProbe`, y Release sin firma.
+- **Siguiente cambio pequeño:** espera inicial de borrado de 0,65 a 0,4 s
+  en el estado puro, con pruebas de frontera; no atribuirlo a una medición
+  de latencia física. Después, tickets de resultados y propietario E2EE.
+- Validación manual aún pendiente: dos dedos rápidos, pulsación mantenida
+  con acentos, cambio de campo mientras se borra, ocultar/reabrir teclado,
+  VoiceOver y ciphertext en una aplicación host real.
 
 ### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
 
