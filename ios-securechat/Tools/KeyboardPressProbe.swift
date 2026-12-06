@@ -316,7 +316,7 @@ struct KeyboardPressProbe {
         f.keyboard.deleteRepeatTick(id: first.id, timestamp: 11)
         f.keyboard.deletePressEnded(id: first.id)
         precondition(f.link === oldLink && f.delegate.deletes == 2)
-        f.keyboard.deleteRepeatTick(id: second.id, timestamp: 10.64)
+        f.keyboard.deleteRepeatTick(id: second.id, timestamp: 10.39)
         precondition(f.delegate.deletes == 2)
         // Even after 1.5s, this tick must dispatch exactly one delete and stop on reentry.
         f.delegate.onDelete = { [weak keyboard = f.keyboard] in keyboard?.cancelActiveTouches() }
@@ -330,7 +330,7 @@ struct KeyboardPressProbe {
         f.keyboard.deletePressEnded(id: second.id)
         _ = f.keyboard.perform(NSSelectorFromString("deleteDisplayLinkFired:"), with: oldLink)
         precondition(f.delegate.deletes == 4 && f.link != nil)
-        f.keyboard.deleteRepeatTick(id: first.id, timestamp: 20.66)
+        f.keyboard.deleteRepeatTick(id: first.id, timestamp: 20.41)
         precondition(f.delegate.deletes == 5)
         f.keyboard.deletePressMoved(id: first.id, at: f.point("q"))
         f.keyboard.deleteRepeatTick(id: first.id, timestamp: 21)
@@ -360,7 +360,7 @@ struct KeyboardPressProbe {
         precondition(f.delegate.deletes == 2 && f.link != nil)
         f.keyboard.deletePressEnded(id: second.id)
         f.keyboard.deleteRepeatTick(id: second.id, timestamp: 11)
-        f.keyboard.deleteRepeatTick(id: fresh.id, timestamp: 10.66)
+        f.keyboard.deleteRepeatTick(id: fresh.id, timestamp: 10.41)
         precondition(f.delegate.deletes == 3 && f.link != nil)
         f.keyboard.deletePressEnded(id: fresh.id)
         precondition(f.link == nil)

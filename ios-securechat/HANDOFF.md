@@ -37,7 +37,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite unitaria completa más reciente: **60/60 aprobados**. Build Release
+- Suite unitaria completa más reciente: **61/61 aprobados**. Build Release
   para dispositivo sin firma repetido y aprobado tras la última corrección.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
@@ -68,7 +68,7 @@ total con todos los historiales a partir de un solo fixture.
 - [x] Superficie táctil sin huecos ni solapamientos arbitrarios.
 - [x] Seguimiento por dedo, rollover y una sola confirmación; deslizamiento
   correctivo y acentos sin caracteres duplicados.
-- [ ] Borrado repetido con una sola espera y cancelación al cambiar destino
+- [x] Borrado repetido con una sola espera y cancelación al cambiar destino
   o desaparecer el teclado.
 - [x] Corregir restricciones de altura y conservar controles accesibles.
 - [x] Separar inserción de teclas de salida cifrada hacia el host.
@@ -421,6 +421,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Integración de pulsaciones y destinos aprobada
 
+- Integración: commit `4432ae5`.
 - Conectados los estados a `KeyView` y `KeyboardViewController`.
   Texto/espacio se confirman al levantar o por rollover; la selección
   capturada conserva mayúsculas y no duplica la base al elegir acentos.
@@ -439,6 +440,20 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 - Validación manual aún pendiente: dos dedos rápidos, pulsación mantenida
   con acentos, cambio de campo mientras se borra, ocultar/reabrir teclado,
   VoiceOver y ciphertext en una aplicación host real.
+
+### 2026-12-06 — Borrado con una sola espera aprobado
+
+- Estado puro: primer repeat tras **0,4 s**, sin sumar los antiguos 0,25 s
+  del recognizer. Se conservan aceleración, límite mínimo y una sola
+  emisión por tick. No se elimina el margen de seguridad del toque corto.
+- Nueva prueba de frontera: nada hasta 0,399 s, primer repeat a 0,4 s,
+  sin repetición duplicada en ese instante y aceleración posterior.
+- Verificación propia final: **61/61 tests**, los tres probes aprobados,
+  helpers idénticos, `git diff --check` y **BUILD SUCCEEDED** Release.
+- La cifra describe temporización configurada, no latencia física medida.
+- **Siguiente paso:** gate/tickets de entrega con tests deterministas,
+  todavía sin activar background. Después, propietario serial y migración
+  completa de consumidores; no empezar fase 3 antes de cerrar fase 2.
 
 ### Plan verificado para sacar E2EE del hilo UI (todavía sin implementar)
 

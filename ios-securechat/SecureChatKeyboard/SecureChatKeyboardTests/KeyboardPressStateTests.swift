@@ -135,13 +135,13 @@ final class KeyboardPressStateTests: XCTestCase {
     func testDeleteCancellationBeforeInitialDelayAndFreshHold() {
         var state = KeyboardDeleteRepeatState()
         XCTAssertTrue(state.begin(a, at: 0))
-        XCTAssertFalse(state.tick(a, at: 0.64))
+        XCTAssertFalse(state.tick(a, at: 0.39))
         state.cancel()
         XCTAssertFalse(state.tick(a, at: 10))
         XCTAssertTrue(state.begin(b, at: 20))
         XCTAssertFalse(state.tick(a, at: 21))
         XCTAssertFalse(state.end(a))
-        XCTAssertTrue(state.tick(b, at: 20.66))
+        XCTAssertTrue(state.tick(b, at: 20.41))
         XCTAssertTrue(state.end(b))
         XCTAssertFalse(state.tick(b, at: 22))
     }
@@ -154,6 +154,18 @@ final class KeyboardPressStateTests: XCTestCase {
         XCTAssertFalse(state.tick(a, at: 2))
         XCTAssertTrue(state.tick(a, at: 100))
         XCTAssertFalse(state.tick(a, at: 100))
+    }
+
+    func testDeleteUsesOneInitialDelayBeforeAccelerating() {
+        var state = KeyboardDeleteRepeatState()
+        XCTAssertTrue(state.begin(a, at: 0))
+        for time in [0.0, 0.25, 0.399] {
+            XCTAssertFalse(state.tick(a, at: time))
+        }
+        XCTAssertTrue(state.tick(a, at: 0.4))
+        XCTAssertFalse(state.tick(a, at: 0.4))
+        XCTAssertFalse(state.tick(a, at: 0.494))
+        XCTAssertTrue(state.tick(a, at: 0.496))
     }
 
     func testDeleteReentrantCancellationStopsRemainingAndLateTicks() {

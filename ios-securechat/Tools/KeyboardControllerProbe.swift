@@ -148,7 +148,7 @@ struct KeyboardControllerProbe {
         precondition(controller.document.text == "C untouched")
         keyboard.pressesBegan([.init(id: a, point: delete, timestamp: 20)], kind: .delete, eventTimestamp: 20)
         precondition(controller.document.text == "C untouche")
-        keyboard.deleteRepeatTick(id: a, timestamp: 20.66)
+        keyboard.deleteRepeatTick(id: a, timestamp: 20.41)
         precondition(controller.document.text == "C untouch")
         keyboard.deletePressEnded(id: a)
 

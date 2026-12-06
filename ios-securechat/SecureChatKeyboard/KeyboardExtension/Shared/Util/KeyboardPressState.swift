@@ -63,8 +63,8 @@ struct KeyboardDeleteRepeatState {
 
     mutating func tick(_ id: ObjectIdentifier, at time: Double) -> Bool {
         guard holdID == id else { return false }
-        // Preserve the previous nominal 0.25s recognizer + 0.4s repeat startup delay.
-        let delay = count == 0 ? 0.65 : max(0.03, 0.1 - Double(count) * 0.005)
+        // One hold delay, with no preceding gesture-recognizer wait.
+        let delay = count == 0 ? 0.4 : max(0.03, 0.1 - Double(count) * 0.005)
         let previous = count == 0 ? startTime : lastDeleteTime
         guard time - previous >= delay else { return false }
         lastDeleteTime = time
