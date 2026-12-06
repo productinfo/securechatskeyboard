@@ -190,6 +190,10 @@ extension KeyboardViewController: KeyboardViewDelegate {
 // MARK: - E2EEStripDelegate
 
 extension KeyboardViewController: E2EEStripDelegate {
+    func insertIntoHost(_ text: String) {
+        textDocumentProxy.insertText(text)
+    }
+
     func requestHeightChange(expanded: Bool) {
         let stripH = expanded ? stripExpandedHeight : stripCollapsedHeight
         let totalH = stripH + keyboardHeight

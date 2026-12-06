@@ -5,7 +5,7 @@ import UIKit
 // ---------------------------------------------------------------------------
 
 protocol E2EEStripDelegate: AnyObject {
-    func insertText(_ text: String)
+    func insertIntoHost(_ text: String)
     func requestHeightChange(expanded: Bool)
 }
 
@@ -1029,7 +1029,7 @@ v4.0.0
             Logger.log("[ENC_BTN] Encoded length=\(encoded.count) chars")
             Logger.log("[ENC_BTN] Encoded first 300: \(String(encoded.prefix(300)))")
             UIPasteboard.general.string = encoded
-            delegate?.insertText(encoded)
+            delegate?.insertIntoHost(encoded)
             inputField.text = ""
             deactivateSecretInput()
             flashInfo("Encrypted & copied")
@@ -1263,7 +1263,7 @@ v4.0.0
             Logger.log("[SEND_INVITE] Encoded invite length=\(encoded.count) chars")
             Logger.log("[SEND_INVITE] First 300 chars: \(String(encoded.prefix(300)))")
             UIPasteboard.general.string = encoded
-            delegate?.insertText(encoded)
+            delegate?.insertIntoHost(encoded)
             flashInfo("Invite copied & sent")
             Logger.log("[SEND_INVITE] ========== INVITE SENT OK ==========")
         } catch {

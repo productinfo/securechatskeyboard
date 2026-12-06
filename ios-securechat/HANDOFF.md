@@ -16,7 +16,7 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
 
 ## Estado actual
 
-**Fase 1 validada en laboratorio; fases 2 y 3 todavía sin implementar.**
+**Fase 1 validada en laboratorio; fase 2 en curso; fase 3 sin implementar.**
 
 - iOS anterior: libsignal **0.87.1**, identificado en el binario FFI.
 - Android actual: `org.signal:libsignal-android:0.86.5`.
@@ -71,7 +71,7 @@ total con todos los historiales a partir de un solo fixture.
 - [ ] Borrado repetido con una sola espera y cancelación al cambiar destino
   o desaparecer el teclado.
 - [ ] Corregir restricciones de altura y conservar controles accesibles.
-- [ ] Separar inserción de teclas de salida cifrada hacia el host.
+- [x] Separar inserción de teclas de salida cifrada hacia el host.
 - [ ] Sacar carga/E2EE costosa del hilo UI con un propietario serial;
   impedir resultados tardíos sobre otro documento o borrador.
 - [ ] Pruebas deterministas de geometría/estado y validación manual.
@@ -239,6 +239,7 @@ evidencia y ejecutar los tests si se sustituye el fixture.
 
 ### 2026-12-06 — Recarga aprobada; puerta de fase 1 cerrada
 
+- Commit: `370f3dd`.
 - La segunda revisión encontró una regresión del nuevo validador:
   `[signed 0,1]` con metadata `active=0,next=1` era posible con el escritor
   antiguo tras una rotación seguida de un fallo de cifrado.
@@ -259,3 +260,36 @@ evidencia y ejecutar los tests si se sustituye el fixture.
   coordinación multiproceso y persistencia de callbacks de fase 3.
 - **Siguiente paso:** fase 2, comenzar por las regiones táctiles y la
   contradicción de altura, sin tocar todavía el formato iOS–Android.
+
+### 2026-12-06 — Inicio de fase 2, cambios aún no aprobados
+
+- Trabajador asignado a `KeyboardExtension/Keyboard/KeyboardView.swift`
+  y, si hace falta, un helper geométrico compartido y tests propios.
+  Alcance: partición táctil sin huecos/solapamientos y filas adaptadas a
+  la altura disponible. No cambiar aún acentos, rollover ni `touchDown`.
+- Guía consultada: Modern Web Guidance `form-factor-adaptation`;
+  principio aplicable de evitar solapamientos y no extender hit areas
+  más allá del teclado. UIKit y medidas nativas, no CSS.
+- En paralelo, preparado el cambio pequeño de enrutamiento:
+  `E2EEStripDelegate.insertIntoHost` para ciphertext/invitaciones;
+  `KeyboardViewDelegate.insertText` sigue destinando teclas al campo activo.
+- El cambio de enrutamiento está **sin commit y sin build posterior**;
+  requiere verificar ambos targets. No afirmar prueba manual de inserción.
+- Próximo paso: revisar geometría, ejecutar tests/builds y guardar los
+  cambios en commits separados antes de abordar seguimiento por dedo.
+
+### 2026-12-06 — Salida cifrada separada del borrador
+
+- `E2EEStripDelegate.insertIntoHost` envía ciphertext e invitaciones
+  directamente a `textDocumentProxy`. Las pulsaciones siguen pasando por
+  `KeyboardViewDelegate.insertText`, que conserva el destino activo.
+- Revisados ambos puntos de salida de cada copia de `E2EEStripView` y el
+  único delegado implementado. No se modifica cifrado, claves ni formato.
+- Build de app/extensión incluido en `test_sim`: **43/43 aprobados**
+  (los 35 anteriores y 8 de geometría todavía en revisión).
+- Límite: no es una prueba manual de inserción en una aplicación host.
+  La regresión de destino se verificó en el flujo de código; queda su
+  comprobación manual junto al resto de interacciones del teclado.
+- La geometría sigue sin aprobar: el probe UIKit detectó una región
+  vacía tras cambiar a números, pese a pasar los tests del helper.
+  Se está corrigiendo antes de su commit independiente.
