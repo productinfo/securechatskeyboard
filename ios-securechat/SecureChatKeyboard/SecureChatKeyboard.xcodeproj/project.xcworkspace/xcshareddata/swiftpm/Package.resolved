@@ -1,0 +1,15 @@
+{
+  "originHash" : "f249604aa25d07219e802972a7c0565af7e47712d9bb1ec96d5dc4036fd2a95e",
+  "pins" : [
+    {
+      "identity" : "libsignal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/signalapp/libsignal",
+      "state" : {
+        "revision" : "10415b1cce9e96880e6c0161d0380ec133790efc",
+        "version" : "0.109.1"
+      }
+    }
+  ],
+  "version" : 3
+}

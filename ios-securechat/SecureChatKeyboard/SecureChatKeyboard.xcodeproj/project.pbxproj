@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BC0000010000000000000001 /* LibSignalClient in Frameworks */ = {isa = PBXBuildFile; productRef = BC0000030000000000000001; };
+		BC0000010000000000000002 /* LibSignalFfi in Frameworks */ = {isa = PBXBuildFile; productRef = BC0000030000000000000002; };
+		BC0000010000000000000003 /* LibSignalClient in Frameworks */ = {isa = PBXBuildFile; productRef = BC0000030000000000000003; };
+		BC0000010000000000000004 /* LibSignalFfi in Frameworks */ = {isa = PBXBuildFile; productRef = BC0000030000000000000004; };
 		AA000004AAAA000000000002 /* KeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA000005AAAA000000000001 /* KeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -56,10 +60,16 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		BC0000040000000000000001 /* Legacy vendored sources excluded from app */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (LibSignalClient, );
+			target = 7F3116DB2F42782C0074188B;
+		};
 		AA00000DAAAA000000000001 /* Exceptions for "KeyboardExtension" folder in "KeyboardExtension" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+				LibSignalClient,
 			);
 			target = AA000003AAAA000000000001 /* KeyboardExtension */;
 		};
@@ -68,6 +78,8 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		7F3116DE2F42782C0074188B /* SecureChatKeyboard */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (BC0000040000000000000001, );
+			explicitFolders = (LibSignalClient, );
 			path = SecureChatKeyboard;
 			sourceTree = "<group>";
 		};
@@ -83,6 +95,7 @@
 		};
 		AA000006AAAA000000000001 /* KeyboardExtension */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFolders = (LibSignalClient, );
 			exceptions = (
 				AA00000DAAAA000000000001 /* Exceptions for "KeyboardExtension" folder in "KeyboardExtension" target */,
 			);
@@ -96,6 +109,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BC0000010000000000000001,
+				BC0000010000000000000002,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -117,6 +132,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BC0000010000000000000003,
+				BC0000010000000000000004,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -167,6 +184,8 @@
 			);
 			name = SecureChatKeyboard;
 			packageProductDependencies = (
+				BC0000030000000000000001,
+				BC0000030000000000000002,
 			);
 			productName = SecureChatKeyboard;
 			productReference = 7F3116DC2F42782C0074188B /* SecureChatKeyboard.app */;
@@ -235,6 +254,8 @@
 			);
 			name = KeyboardExtension;
 			packageProductDependencies = (
+				BC0000030000000000000003,
+				BC0000030000000000000004,
 			);
 			productName = KeyboardExtension;
 			productReference = AA000005AAAA000000000001 /* KeyboardExtension.appex */;
@@ -276,6 +297,8 @@
 			mainGroup = 7F3116D32F42782C0074188B;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				BC0000020000000000000001,
+				BC0000020000000000000002,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 7F3116DD2F42782C0074188B /* Products */;
@@ -517,25 +540,15 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/device",
-				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/simulator",
-				);
 				MARKETING_VERSION = 9.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-lsignal_ffi",
 					"-lz",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.bwt.securechats.SecureChatKeyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_INCLUDE_PATHS = "$(inherited) $(PROJECT_DIR)/SignalFfi";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -566,25 +579,15 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/device",
-				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/simulator",
-				);
 				MARKETING_VERSION = 9.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-lsignal_ffi",
 					"-lz",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.bwt.securechats.SecureChatKeyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_INCLUDE_PATHS = "$(inherited) $(PROJECT_DIR)/SignalFfi";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -686,25 +689,15 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/device",
-				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/simulator",
-				);
 				MARKETING_VERSION = 9.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-lsignal_ffi",
 					"-lz",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.bwt.securechats.SecureChatKeyboard.KeyboardExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_INCLUDE_PATHS = "$(inherited) $(PROJECT_DIR)/SignalFfi";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -730,25 +723,15 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/device",
-				);
-				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
-					"$(inherited)",
-					"$(PROJECT_DIR)/SignalFfi/simulator",
-				);
 				MARKETING_VERSION = 9.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
-					"-lsignal_ffi",
 					"-lz",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.bwt.securechats.SecureChatKeyboard.KeyboardExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_INCLUDE_PATHS = "$(inherited) $(PROJECT_DIR)/SignalFfi";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -803,6 +786,28 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		BC0000020000000000000002 = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../SignalBinary;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		BC0000020000000000000001 = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/signalapp/libsignal";
+			requirement = {kind = exactVersion; version = 0.109.1; };
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		BC0000030000000000000001 = {isa = XCSwiftPackageProductDependency; package = BC0000020000000000000001; productName = LibSignalClient; };
+		BC0000030000000000000002 = {isa = XCSwiftPackageProductDependency; productName = LibSignalFfi; };
+		BC0000030000000000000003 = {isa = XCSwiftPackageProductDependency; package = BC0000020000000000000001; productName = LibSignalClient; };
+		BC0000030000000000000004 = {isa = XCSwiftPackageProductDependency; productName = LibSignalFfi; };
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 7F3116D42F42782C0074188B /* Project object */;
 }

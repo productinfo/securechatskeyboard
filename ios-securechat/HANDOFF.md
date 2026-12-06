@@ -21,21 +21,22 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
 - iOS anterior: libsignal **0.87.1**, identificado en el binario FFI.
 - Android actual: `org.signal:libsignal-android:0.86.5`.
 - Candidata iOS: **0.109.1**, release oficial del 2026-12-04.
-- Integración preparada en el working tree: Swift Package fijado a esa
+- Integración validada: Swift Package fijado a esa
   versión y XCFramework oficial con checksum publicado por Signal.
 - Las fuentes/bibliotecas antiguas siguen en el repositorio, excluidas de
   la compilación nueva. No se han borrado.
 - Build de app y extensión en simulador: aprobado.
-- Última ejecución de tests: **3 aprobados, 0 fallos** (incluye la prueba
-  vacía preexistente). Las dos pruebas nuevas verifican intercambio PQXDH,
-  recarga de sesión creada con la versión nueva y rechazo de firma Kyber
-  inválida. **Esto aún no demuestra migración de sesiones 0.87.1.**
-- Generado un fixture con el binario 0.87.1 y claves desechables.
-  Falta integrarlo y ejecutar la regresión con 0.109.1.
+- Última ejecución de `SignalUpgradeTests`: **4 aprobados, 0 fallos**:
+  intercambio PQXDH/recarga nueva; firma Kyber inválida; ausencia de
+  privada Kyber; recarga y descifrado de un fixture generado por 0.87.1.
+- Fixture antiguo integrado en tests, con claves exclusivamente
+  desechables. Se comprueba también que la identidad serializada no cambia.
+- Build **Release para dispositivo iOS sin firma: aprobado**. Esto es
+  compilación, no ejecución en un iPhone físico.
 - Preparada la retirada de reinicios/borrados automáticos en varios fallos
   de `reloadAccount`; falta completar la revisión y volver a probar.
-- Los cambios de implementación anteriores a este handoff aún no tienen
-  commit.
+- La actualización de dependencia y sus tests se separan de los cambios
+  de protección de almacenamiento, que continúan en revisión.
 
 ## Plan y puertas de salida
 
@@ -47,11 +48,11 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
 - [x] Adaptar llamadas de app y extensión a las direcciones locales
   requeridas por la nueva API.
 - [x] Compilar ambos targets y probar PQXDH/firma Kyber inválida.
-- [ ] Probar lectura y uso de sesión serializada por **0.87.1 real**.
+- [x] Probar lectura y uso de sesión serializada por **0.87.1 real**.
 - [ ] Revisar fallos de recarga para evitar sustitución de identidades o
   sobrescritura de estado parcialmente leído.
-- [ ] Comprobar build para dispositivo sin publicar ni modificar cuentas.
-- [ ] Revisar diff y lockfile; commit de actualización validada.
+- [x] Comprobar build para dispositivo sin publicar ni modificar cuentas.
+- [x] Revisar diff y lockfile; checkpoint de actualización validada.
 
 **Puerta:** no iniciar implementación del teclado hasta aprobar la
 regresión de sesiones antiguas y los builds. No prometer compatibilidad
@@ -127,8 +128,21 @@ Auditoría estática del protocolo, todavía pendiente de verificación propia:
   Mantener ambas copias coherentes.
 - Pruebas: `SecureChatKeyboard/SecureChatKeyboardTests/SignalUpgradeTests.swift`.
 - Generador legado: `Tools/LegacySignalFixture.swift`. Solo claves sintéticas.
+- Fixture: `SecureChatKeyboard/SecureChatKeyboardTests/legacy-0.87.1.json`.
+  SHA-256: `74c299188ada976f909af06cc8d06ead58c2a03b03176cee7ed0c04768d329e7`.
+  FFI legado de simulador usado:
+  `943a7025fcf7a5985bce80cc05e80087b2e6c5d15ac99c913464e2c1726a0a1c`.
 - Referencia oficial:
   <https://github.com/signalapp/libsignal/tree/v0.109.1/swift>.
+
+Para regenerar el fixture, compilar el generador con todas las fuentes
+archivadas de `SecureChatKeyboard/LibSignalClient`, `-module-name
+SecureChatKeyboard -swift-version 5 -parse-as-library`, target
+`arm64-apple-ios18.5-simulator`, SDK de `xcrun --sdk iphonesimulator
+--show-sdk-path`, `-I SignalFfi -L SignalFfi/simulator -lsignal_ffi`.
+Ejecutar el binario con `xcrun simctl spawn SIMULADOR_ARRANCADO BINARIO`
+y guardar stdout JSON. La aleatoriedad produce otro hash; actualizar la
+evidencia y ejecutar los tests si se sustituye el fixture.
 
 ## Registro de avances
 
@@ -140,3 +154,24 @@ Auditoría estática del protocolo, todavía pendiente de verificación propia:
   completar revisión de persistencia antes del commit de fase 1.
 - Commits: el historial de este archivo identifica cada checkpoint
   (`git log --oneline -- ios-securechat/HANDOFF.md`).
+
+### 2026-12-06 — Actualización libsignal comprobada
+
+- Plan inicial: commit `fe7478c`.
+- App y extensión enlazan fuentes/FFI oficiales **0.109.1**; lockfile fija
+  revisión `10415b1cce9e96880e6c0161d0380ec133790efc`.
+- `test_sim`, selección `SecureChatKeyboardTests/SignalUpgradeTests`,
+  paralelismo desactivado: **4/4 aprobados** en iOS 18.5.
+- El caso sin privada Kyber falla con `invalidKeyIdentifier` y no crea
+  sesión: no se confunde el tipo de ciphertext con una prueba de PQ.
+- El fixture generado por 0.87.1 se carga y descifra con 0.109.1, y
+  conserva la identidad. No cubre todos los estados antiguos posibles.
+- `xcodebuild ... -configuration Release -destination generic/platform=iOS
+  CODE_SIGNING_ALLOWED=NO build`: **BUILD SUCCEEDED**.
+- Advertencias de build: extracción de AppIntents omitida por no enlazar
+  AppIntents; ningún error de compilación en estas ejecuciones.
+- Revisión detectó un riesgo adicional preexistente: lecturas Keychain
+  fallidas se tratan como ausencia y pueden regenerar la clave maestra.
+  Se está corrigiendo en un checkpoint de persistencia separado.
+- **Siguiente paso:** completar lecturas fail-closed y comprobar que la
+  recarga no pisa estado ilegible. La fase 2 sigue sin empezar.

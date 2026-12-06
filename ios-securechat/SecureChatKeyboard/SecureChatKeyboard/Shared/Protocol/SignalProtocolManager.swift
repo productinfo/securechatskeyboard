@@ -1,4 +1,5 @@
 import Foundation
+import LibSignalClient
 
 /// Main Signal Protocol manager — singleton that handles all E2EE operations.
 /// This is the iOS equivalent of Android's SignalProtocolMain.java.
@@ -25,6 +26,11 @@ final class SignalProtocolManager {
     private(set) var isInitialized: Bool = false
 
     private init() {}
+
+    private func localAddress() throws -> ProtocolAddress {
+        guard let accountName else { throw ProtocolError.notInitialized }
+        return try ProtocolAddress(name: accountName, deviceId: UInt32(deviceId))
+    }
 
     // MARK: - Initialization
 
@@ -327,6 +333,7 @@ final class SignalProtocolManager {
             let ciphertext = try signalEncrypt(
                 message: plaintextData,
                 for: address,
+                localAddress: localAddress(),
                 sessionStore: inMemStore,
                 identityStore: inMemStore,
                 context: context
@@ -425,6 +432,7 @@ final class SignalProtocolManager {
                 plaintext = try signalDecryptPreKey(
                     message: preKeyMessage,
                     from: address,
+                    localAddress: localAddress(),
                     sessionStore: inMemStore,
                     identityStore: inMemStore,
                     preKeyStore: inMemStore,
@@ -446,6 +454,7 @@ final class SignalProtocolManager {
                 plaintext = try signalDecrypt(
                     message: signalMessage,
                     from: address,
+                    to: localAddress(),
                     sessionStore: inMemStore,
                     identityStore: inMemStore,
                     context: context
@@ -640,6 +649,7 @@ final class SignalProtocolManager {
             try processPreKeyBundle(
                 bundle,
                 for: address,
+                ourAddress: localAddress(),
                 sessionStore: inMemStore,
                 identityStore: inMemStore,
                 context: context
