@@ -5,6 +5,20 @@ import XCTest
 #if DEBUG
 @MainActor
 final class SignalProtocolServiceTests: XCTestCase {
+    func testUserFacingErrorsDoNotExposeBackendDetails() {
+        let detail = "PRIVATE_PAYLOAD_OR_STORAGE_PATH"
+        let errors: [SignalServiceError] = [
+            .invalidInput(detail), .invalidEnvelope(detail), .decryptionFailed(detail),
+            .codecFailed(detail), .resetFailed(detail)
+        ]
+        for error in errors {
+            XCTAssertFalse(error.localizedDescription.isEmpty)
+            XCTAssertFalse(error.localizedDescription.contains(detail))
+        }
+        XCTAssertTrue(SignalServiceError.resetFailed(detail).localizedDescription.contains("partially"))
+        XCTAssertTrue(SignalServiceError.resetFailed(detail).localizedDescription.contains("blocked"))
+    }
+
     func testLazyOwnershipFIFOFailureSnapshotAndMainCompletions() async {
         let started = expectation(description: "First operation entered the owner")
         let release = DispatchSemaphore(value: 0)

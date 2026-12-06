@@ -6,14 +6,28 @@ import UIKit
 
 @MainActor
 protocol E2EEStripDelegate: AnyObject {
+    var canBeginOperation: Bool { get }
+    func deliveryContext() -> KeyboardDeliveryContext?
+    func isDeliveryContextCurrent(_ context: KeyboardDeliveryContext) -> Bool
     func beginOperation() -> KeyboardDeliveryGate.Ticket?
     func isOperationCurrent(_ ticket: KeyboardDeliveryGate.Ticket) -> Bool
     func finishOperation(_ ticket: KeyboardDeliveryGate.Ticket, inserting text: String?) -> Bool
     func contextDidChange()
-    // Legacy synchronous crypto handlers only; future deliveries must finish their ticket.
-    func insertIntoHost(_ text: String)
     func requestHeightChange(expanded: Bool)
     func inputDestinationDidChange()
+}
+
+@MainActor
+struct KeyboardClipboard {
+    let read: @MainActor () -> String?
+    let write: @MainActor (String) -> Void
+    let changeCount: @MainActor () -> Int
+
+    static var system: KeyboardClipboard {
+        KeyboardClipboard(read: { UIPasteboard.general.string },
+                          write: { UIPasteboard.general.string = $0 },
+                          changeCount: { UIPasteboard.general.changeCount })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -177,22 +191,63 @@ class E2EEStripView: UIView {
 
     weak var delegate: E2EEStripDelegate?
 
+    typealias Submit = @MainActor (SignalRequest, @escaping SignalCompletion) -> Void
+    typealias Schedule = @MainActor (@escaping @MainActor () -> Void) -> Void
+
+    private var submit: Submit = { SignalProtocolService.shared.submit($0, completion: $1) }
+    private var clipboard = KeyboardClipboard.system
+    private var schedule: Schedule = { action in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: action)
+    }
+    private(set) var snapshot: SignalSnapshot?
+    private var revision = UUID()
+    private var pendingOperation: Operation?
+
+    /// A completion receipt, not a second admission gate. The original controller stays weak.
+    @MainActor
+    private final class Operation {
+        let ticket: KeyboardDeliveryGate.Ticket
+        let revision: UUID
+        let destination: KeyboardDeliveryContext
+        let clipboardCount: Int?
+        weak var owner: E2EEStripDelegate?
+        private var completed = false
+
+        init(ticket: KeyboardDeliveryGate.Ticket, revision: UUID,
+             destination: KeyboardDeliveryContext, clipboardCount: Int?, owner: E2EEStripDelegate) {
+            self.ticket = ticket
+            self.revision = revision
+            self.destination = destination
+            self.clipboardCount = clipboardCount
+            self.owner = owner
+        }
+
+        func claimCompletion() -> Bool {
+            guard !completed else { return false }
+            completed = true
+            return true
+        }
+    }
+
     // -----------------------------------------------------------------------
     // State
     // -----------------------------------------------------------------------
 
     private enum ViewMode: Int { case main, addContact, contactList, messages, help, verify }
     private var currentMode: ViewMode = .main {
-        didSet { delegate?.contextDidChange() }
+        didSet { invalidateContext() }
     }
     private var chosenContact: Contact? {
-        didSet { delegate?.contextDidChange() }
+        didSet {
+            invalidateContext()
+            if oldValue != chosenContact { clearContactDetails() }
+        }
     }
     private var currentEncodingMode: EncodingMode = .raw {
-        didSet { delegate?.contextDidChange() }
+        didSet { invalidateContext() }
     }
     private var pendingEnvelope: MessageEnvelope? {
-        didSet { delegate?.contextDidChange() }
+        didSet { invalidateContext() }
     }
 
     // -----------------------------------------------------------------------
@@ -297,6 +352,14 @@ class E2EEStripView: UIView {
         buildUI()
     }
 
+    convenience init(frame: CGRect, submit: @escaping Submit,
+                     clipboard: KeyboardClipboard, schedule: @escaping Schedule) {
+        self.init(frame: frame)
+        self.submit = submit
+        self.clipboard = clipboard
+        self.schedule = schedule
+    }
+
     private func buildUI() {
         backgroundColor = UIColor.secondarySystemBackground
         clipsToBounds = true
@@ -326,10 +389,11 @@ class E2EEStripView: UIView {
         buildVerifyView()
         for field in [inputField, firstNameField, lastNameField] {
             field.onActiveStateChanged = { [weak self] in
+                self?.revision = UUID()
                 self?.delegate?.inputDestinationDidChange()
             }
             field.onTextChanged = { [weak self] in
-                self?.delegate?.contextDidChange()
+                self?.invalidateContext()
             }
         }
         showView(.main)
@@ -666,6 +730,7 @@ Long-press the Envelope+Lock icon to cycle encoding:
 - All keys are stored in the iOS Keychain (Secure Enclave).
 - Keys rotate automatically every 2 days.
 - Full Access must be enabled for clipboard access.
+- Lock leaves the clipboard unchanged to avoid erasing something newly copied. Its contents remain until you replace or clear them.
 
 v4.0.0
 """
@@ -728,15 +793,13 @@ v4.0.0
     // MARK: - View switching
     // -----------------------------------------------------------------------
 
-    private func showView(_ mode: ViewMode) {
+    private func showView(_ mode: ViewMode, deactivateInput: Bool = true) {
+        if deactivateInput { deactivateAllInput() }
         currentMode = mode
         let idx = mode.rawValue
         for (i, c) in allContainers.enumerated() { c.isHidden = (i != idx) }
         let needsExpand = (mode != .main)
         delegate?.requestHeightChange(expanded: needsExpand)
-        // Deactivate all internal input when switching views
-        deactivateAllInput()
-
         // Accessibility: announce the view change
         let viewNames: [ViewMode: String] = [
             .main: "Main view",
@@ -807,41 +870,215 @@ v4.0.0
     // MARK: - View 0 Actions (Main) — Android-like flows
     // -----------------------------------------------------------------------
 
+    private func invalidateContext() {
+        revision = UUID()
+        delegate?.contextDidChange()
+    }
+
+    private func contactID(_ contact: Contact) -> SignalContactID {
+        SignalContactID(addressName: contact.signalProtocolAddressName, deviceId: contact.deviceId)
+    }
+
+    private func startOperation(deactivateInput: Bool, usesClipboard: Bool = false) -> Operation? {
+        guard pendingOperation == nil, let owner = delegate, owner.canBeginOperation else { return nil }
+        if deactivateInput { deactivateAllInput() }
+        guard let ticket = owner.beginOperation() else { return nil }
+        guard let destination = owner.deliveryContext() else {
+            _ = owner.finishOperation(ticket, inserting: nil)
+            return nil
+        }
+        revision = UUID()
+        let capturedRevision = revision
+        let count = usesClipboard ? clipboard.changeCount() : nil
+        let operation = Operation(ticket: ticket, revision: capturedRevision,
+                                  destination: destination, clipboardCount: count, owner: owner)
+        pendingOperation = operation
+        return operation
+    }
+
+    private func clipboardIsCurrent(_ operation: Operation) -> Bool {
+        guard let count = operation.clipboardCount else { return true }
+        return clipboard.changeCount() == count
+    }
+
+    private func postDeliveryIsCurrent(_ operation: Operation, revision expected: UUID) -> Bool {
+        clipboardIsCurrent(operation) && revision == expected
+            && operation.owner?.isDeliveryContextCurrent(operation.destination) == true
+    }
+
+    private func abort(_ operation: Operation) {
+        guard operation.claimCompletion() else { return }
+        _ = operation.owner?.finishOperation(operation.ticket, inserting: nil)
+        if pendingOperation === operation { pendingOperation = nil }
+    }
+
+    private func send(_ request: SignalRequest, operation: Operation) {
+        guard clipboardIsCurrent(operation), revision == operation.revision,
+              operation.owner?.isOperationCurrent(operation.ticket) == true else {
+            invalidateContext()
+            abort(operation)
+            return
+        }
+        submit(request) { [weak self] reply in
+            guard operation.claimCompletion() else { return }
+            guard let self else {
+                _ = operation.owner?.finishOperation(operation.ticket, inserting: nil)
+                return
+            }
+            self.complete(request, reply: reply, operation: operation)
+        }
+    }
+
+    private func complete(_ request: SignalRequest, reply: SignalReply, operation: Operation) {
+        // The service delivers FIFO on main. Cache exactly once even when delivery became stale.
+        snapshot = reply.snapshot
+        var preservingStatus = false
+        var failureFeedback: (mode: ViewMode, message: String)?
+        defer {
+            reconcileSnapshot(preservingStatus: preservingStatus)
+            if let feedback = failureFeedback, currentMode == feedback.mode,
+               operation.owner?.isDeliveryContextCurrent(operation.destination) == true {
+                flashOperationError(feedback.message)
+            }
+            if pendingOperation === operation { pendingOperation = nil }
+        }
+        if !clipboardIsCurrent(operation) { invalidateContext() }
+        let encoded: String?
+        if case .success(.encoded(let text)) = reply.result { encoded = text } else { encoded = nil }
+        guard operation.owner?.finishOperation(operation.ticket, inserting: encoded) == true,
+              postDeliveryIsCurrent(operation, revision: operation.revision) else { return }
+        switch reply.result {
+        case .failure(let error):
+            // Only accepted failures reach here. Reconcile sensitive data before showing feedback.
+            failureFeedback = (currentMode, error.localizedDescription)
+        case .success(.encoded(let text)):
+            // Mark our write BEFORE entering a possibly reentrant setter; never adopt its new context.
+            let writeRevision = UUID()
+            revision = writeRevision
+            delegate?.contextDidChange()
+            guard postDeliveryIsCurrent(operation, revision: writeRevision) else { return }
+            clipboard.write(text)
+            // changeCount is published at event-loop boundaries, not an atomic compare-and-write.
+            // If even our own write is already visible in count, conservatively retain the draft.
+            guard postDeliveryIsCurrent(operation, revision: writeRevision) else { return }
+            preservingStatus = true
+            flashInfo("Encrypted & copied")
+            guard postDeliveryIsCurrent(operation, revision: writeRevision) else { return }
+            if case .encrypt = request { inputField.text = "" }
+            if case .invite = request { showView(.main, deactivateInput: false) }
+        case .success(let response):
+            switch response {
+            case .ownMessage, .sessionUpdated: preservingStatus = true
+            default: break
+            }
+            apply(response, for: request)
+        }
+    }
+
+    private func apply(_ response: SignalResponse, for request: SignalRequest) {
+        switch response {
+        case .done:
+            if case .verifyContact = request { showView(.contactList, deactivateInput: false) }
+        case .ownMessage:
+            flashInfo("Own message (you sent this)")
+        case .inviteToAccept(let envelope):
+            showAddContact(envelope: envelope)
+        case .sessionUpdated(let contact):
+            flashInfo("Session with \(contact.displayName) updated")
+        case .decrypted(let contact, _, let messages):
+            chosenContact = contact
+            displayMessages(messages, for: contact)
+            showView(.messages, deactivateInput: false)
+        case .contactAccepted(let contact, let plaintext, let messages):
+            chosenContact = contact
+            pendingEnvelope = nil
+            firstNameField.text = ""
+            lastNameField.text = ""
+            if plaintext != nil {
+                displayMessages(messages, for: contact)
+                showView(.messages, deactivateInput: false)
+            } else {
+                showView(.main, deactivateInput: false)
+            }
+        case .messages(let contact, let items):
+            displayMessages(items, for: contact)
+            showView(.messages, deactivateInput: false)
+        case .fingerprint(let contact, let groups):
+            chosenContact = contact
+            verifyInfoLabel.text = "Compare with \(contact.displayName)'s device"
+            for (index, label) in codeLabels.enumerated() {
+                label.text = index < groups.count ? groups[index] : "-----"
+            }
+            showView(.verify, deactivateInput: false)
+        case .encoded:
+            break // Host delivery is handled before any local context mutation.
+        }
+    }
+
+    private func clearContactDetails() {
+        messagesData = []
+        messagesTableView.reloadData()
+        messagesInfoLabel.text = "Messages"
+        verifyInfoLabel.text = "Verification unavailable"
+        for label in codeLabels { label.text = "-----" }
+    }
+
+    private func reconcileSnapshot(preservingStatus: Bool) {
+        contactListData = snapshot?.isInitialized == true ? snapshot?.contacts ?? [] : []
+        contactTableView.reloadData()
+        if let current = chosenContact {
+            let updated = contactListData.first { contactID($0) == contactID(current) }
+            // Contact.== intentionally ignores name/verification metadata.
+            if updated == nil || updated?.firstName != current.firstName
+                || updated?.lastName != current.lastName || updated?.verified != current.verified {
+                chosenContact = updated
+            }
+        }
+        if snapshot?.isInitialized != true {
+            clearContactDetails()
+        } else if let contact = chosenContact {
+            if currentMode == .messages { messagesInfoLabel.text = "Chat: \(contact.displayName)" }
+            if currentMode == .verify { verifyInfoLabel.text = "Compare with \(contact.displayName)'s device" }
+        }
+        if !preservingStatus { updateInfoForChosenContact() }
+    }
+
+    func reloadAccount() {
+        guard let operation = startOperation(deactivateInput: false) else { return }
+        send(.reload, operation: operation)
+    }
+
     /// Icon 1 - Chat history
     @objc private func chatTapped() {
-        guard let contact = chosenContact else {
+        guard chosenContact != nil else {
             flashInfo("Select a contact first")
             return
         }
-        reloadMessages(for: contact)
-        showView(.messages)
+        guard let operation = startOperation(deactivateInput: true) else { return }
+        guard let contact = chosenContact else { abort(operation); return }
+        send(.messages(contactID(contact)), operation: operation)
     }
 
     /// Paste button: reads clipboard IMMEDIATELY into the FakeTextField.
     /// Use this when apps with Face ID lock (WhatsApp, banking apps) clear the clipboard
     /// upon switching away. Tap Paste right after switching to the keyboard.
     @objc private func pasteTapped() {
-        Logger.log("[PASTE] ========== PASTE BUTTON TAPPED ==========")
-        let hasStrings = UIPasteboard.general.hasStrings
-        Logger.log("[PASTE] hasStrings=\(hasStrings)")
-
-        guard let clipText = UIPasteboard.general.string, !clipText.isEmpty else {
-            Logger.log("[PASTE] Clipboard empty or nil")
-            if !hasStrings {
-                flashInfo("No clipboard access - check Full Access")
-            } else {
-                flashInfo("Clipboard empty")
-            }
-            return
-        }
-
-        Logger.log("[PASTE] Got \(clipText.count) chars from clipboard")
+        invalidateContext()
+        let capturedRevision = revision
+        let destination = delegate?.deliveryContext()
+        let count = clipboard.changeCount()
+        let text = clipboard.read()
+        guard clipboard.changeCount() == count, revision == capturedRevision,
+              let destination, delegate?.isDeliveryContextCurrent(destination) == true else { return }
+        guard let clipText = text, !clipText.isEmpty else { flashInfo("Clipboard empty"); return }
         inputField.text = clipText
         inputField.isActive = false
+        // Explicit Paste keeps its clearing action; asynchronous receive never clears the clipboard.
+        if clipboard.changeCount() == count, delegate?.isDeliveryContextCurrent(destination) == true {
+            invalidateContext()
+            clipboard.write("")
+        }
         flashInfo("Pasted \(clipText.count) chars - tap Lock to process")
-        // Clear clipboard after pasting to internal field
-        UIPasteboard.general.string = ""
-        Logger.log("[PASTE] ========== PASTE DONE ==========")
     }
 
     /// Icon 2 - Lock: smart action from clipboard OR from internal field
@@ -850,222 +1087,49 @@ v4.0.0
     /// - If has invite (PreKeyResponse) -> show add contact
     /// - If both empty -> flash info
     @objc private func lockTapped() {
-        deactivateAllInput()
+        guard let operation = startOperation(deactivateInput: true, usesClipboard: true) else { return }
+        let fallback = inputField.text
         flashInfo("Reading...")
-
-        // iOS may delay clipboard access (paste permission banner).
-        // Small async delay ensures the permission dialog resolves.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.processClipboard()
-        }
-    }
-
-    private func processClipboard() {
-        Logger.log("[LOCK] ========== PROCESSING CLIPBOARD ==========")
-
-        // Ensure protocol is initialized before doing anything
-        if !SignalProtocolManager.shared.isInitialized {
-            Logger.log("[LOCK] Protocol NOT initialized, reloading...")
-            SignalProtocolManager.shared.reloadAccount()
-        }
-        Logger.log("[LOCK] Protocol initialized=\(SignalProtocolManager.shared.isInitialized), account=\(SignalProtocolManager.shared.accountName ?? "nil"), contacts=\(SignalProtocolManager.shared.contacts.count)")
-
-        guard SignalProtocolManager.shared.isInitialized else {
-            Logger.log("[LOCK] ERROR: Protocol still not initialized after reload!")
-            flashInfo("ERROR: Protocol not initialized - open main app first")
-            return
-        }
-
-        // Try clipboard first, then fall back to internal input field
-        let hasStrings = UIPasteboard.general.hasStrings
-        Logger.log("[LOCK] UIPasteboard.general.hasStrings=\(hasStrings)")
-
-        let clipboardText = UIPasteboard.general.string ?? ""
-        let internalText = inputField.text
-        Logger.log("[LOCK] clipboard length=\(clipboardText.count), internalField length=\(internalText.count)")
-
-        let clipText: String
-        if !clipboardText.isEmpty {
-            clipText = clipboardText
-            Logger.log("[LOCK] Using CLIPBOARD as source")
-        } else if !internalText.isEmpty {
-            clipText = internalText
-            Logger.log("[LOCK] Clipboard empty, using INTERNAL FIELD as source (paste fallback)")
-        } else {
-            Logger.log("[LOCK] Both clipboard and internal field are empty")
-            if !hasStrings {
-                flashInfo("No clipboard access - check Full Access")
-            } else {
-                flashInfo("Empty - copy msg or use Paste button first")
+        // Scheduling only; the delay is not proof of clipboard permission.
+        schedule { [weak self] in
+            guard let self else {
+                if operation.claimCompletion() {
+                    _ = operation.owner?.finishOperation(operation.ticket, inserting: nil)
+                }
+                return
             }
-            return
-        }
-        Logger.log("[LOCK] Raw input length=\(clipText.count) chars")
-        Logger.log("[LOCK] Raw input first 300 chars: \(String(clipText.prefix(300)))")
-
-        // Clean the clipboard text: trim whitespace, newlines, and invisible chars
-        let cleaned = clipText
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\u{00A0}", with: " ")  // non-breaking space
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        Logger.log("[LOCK] Cleaned length=\(cleaned.count) chars")
-
-        // Count invisible characters
-        var invisibleCount = 0
-        for scalar in cleaned.unicodeScalars {
-            if scalar.value == 0x200B || scalar.value == 0x200C || scalar.value == 0x200D
-                || scalar.value == 0x2060 || scalar.value == 0xFEFF || scalar.value == 0x061C
-                || (scalar.value >= 0x2061 && scalar.value <= 0x2064)
-                || (scalar.value >= 0x206A && scalar.value <= 0x206F) {
-                invisibleCount += 1
+            guard self.clipboardIsCurrent(operation),
+                  operation.owner?.isOperationCurrent(operation.ticket) == true else {
+                self.invalidateContext()
+                self.abort(operation)
+                return
             }
-        }
-        Logger.log("[LOCK] Invisible unicode chars found: \(invisibleCount)")
-
-        // Try to find JSON within the text (in case there's extra text around it)
-        let jsonText = extractJSON(from: cleaned) ?? cleaned
-        Logger.log("[LOCK] extractJSON result: \(jsonText == cleaned ? "no JSON found, using cleaned" : "JSON extracted, length=\(jsonText.count)")")
-
-        let envelope: MessageEnvelope
-        do {
-            envelope = try decodeAuto(jsonText)
-            Logger.log("[LOCK] decodeAuto SUCCESS!")
-        } catch {
-            Logger.error("[LOCK] decodeAuto FAILED: \(error)")
-            Logger.error("[LOCK] first 500 chars of input: \(String(jsonText.prefix(500)))")
-            flashInfo("Decode failed - not a valid message")
-            return
-        }
-
-        Logger.log("[LOCK] Envelope decoded: sender=\(envelope.signalProtocolAddressName), devId=\(envelope.deviceId)")
-        Logger.log("[LOCK] Envelope: hasPreKeyResponse=\(envelope.preKeyResponse != nil), hasCiphertext=\(envelope.ciphertextMessage != nil), ciphertextType=\(envelope.ciphertextType), ciphertextSize=\(envelope.ciphertextMessage?.count ?? 0)")
-
-        guard let msgType = MessageType.from(envelope) else {
-            Logger.error("[LOCK] Unknown message type: preKey=\(envelope.preKeyResponse != nil) cipher=\(envelope.ciphertextMessage != nil)")
-            flashInfo("Unknown message format")
-            return
-        }
-
-        Logger.log("[LOCK] Detected message type: \(msgType)")
-        Logger.log("[LOCK] My account: \(SignalProtocolManager.shared.accountName ?? "nil")")
-
-        // Don't decrypt own messages
-        let myAccount = SignalProtocolManager.shared.accountName ?? ""
-        let senderAccount = envelope.signalProtocolAddressName
-        Logger.log("[LOCK] OWN-CHECK: myAccount=\(myAccount), senderAccount=\(senderAccount), match=\(senderAccount == myAccount)")
-        if senderAccount == myAccount {
-            Logger.log("[LOCK] This is our own message, skipping. myAccount=\(myAccount)")
-            flashInfo("Own message (you sent this)")
-            UIPasteboard.general.string = ""
-            return
-        }
-
-        let sender = findContact(for: envelope)
-        Logger.log("[LOCK] Known sender contact: \(sender?.displayName ?? "UNKNOWN") (searched for addr=\(envelope.signalProtocolAddressName), devId=\(envelope.deviceId))")
-        Logger.log("[LOCK] All known contacts: \(SignalProtocolManager.shared.contacts.map { "\($0.displayName)[\($0.signalProtocolAddressName).\($0.deviceId)]" })")
-
-        switch msgType {
-        case .preKeyResponseMessage:
-            Logger.log("[LOCK] Case: preKeyResponseMessage (invite)")
-            // Invite received -> add contact or update existing session
-            if let sender = sender {
-                Logger.log("[LOCK] Contact exists, updating session...")
-                let ok = SignalProtocolManager.shared.processPreKeyResponse(envelope: envelope, contact: sender)
-                Logger.log("[LOCK] Session update result: \(ok)")
-                flashInfo(ok ? "Session with \(sender.displayName) updated" : "Session update failed")
-            } else {
-                Logger.log("[LOCK] New contact, showing add contact form...")
-                flashInfo("Invite detected! Enter contact name")
-                showAddContact(envelope: envelope)
+            let text = self.clipboard.read()
+            guard self.clipboardIsCurrent(operation),
+                  operation.owner?.isOperationCurrent(operation.ticket) == true else {
+                self.invalidateContext()
+                self.abort(operation)
+                return
             }
-
-        case .signalMessage:
-            Logger.log("[LOCK] Case: signalMessage (encrypted msg)")
-            if let sender = sender {
-                Logger.log("[LOCK] Contact found, decrypting...")
-                chosenContact = sender
-                decryptAndShow(envelope: envelope, sender: sender)
-            } else {
-                Logger.log("[LOCK] ERROR: Unknown sender for signal message")
-                flashInfo("Unknown sender [\(String(envelope.signalProtocolAddressName.prefix(8)))...]")
-            }
-
-        case .updatedPreKeyResponseAndSignalMessage:
-            Logger.log("[LOCK] Case: updatedPreKeyResponseAndSignalMessage (key rotation + msg)")
-            if let sender = sender {
-                Logger.log("[LOCK] Contact found, processing prekey update then decrypting...")
-                chosenContact = sender
-                let ok = SignalProtocolManager.shared.processPreKeyResponse(envelope: envelope, contact: sender)
-                Logger.log("[LOCK] PreKey update result: \(ok)")
-                decryptAndShow(envelope: envelope, sender: sender)
-            } else {
-                Logger.log("[LOCK] New contact with msg, showing add contact form...")
-                flashInfo("Invite+msg detected! Enter contact name")
-                showAddContact(envelope: envelope)
-            }
+            let source = text.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+            self.send(.receive(text: source), operation: operation)
         }
-
-        // Clear both clipboard and internal field after processing
-        inputField.text = ""
-        UIPasteboard.general.string = ""
-        Logger.log("[LOCK] ========== CLIPBOARD PROCESSING DONE ==========")
-    }
-
-    /// Try to extract JSON object from text that may have surrounding non-JSON content
-    private func extractJSON(from text: String) -> String? {
-        // Find the first { and last } to extract the JSON object
-        guard let firstBrace = text.firstIndex(of: "{"),
-              let lastBrace = text.lastIndex(of: "}") else {
-            return nil
-        }
-        let jsonSubstring = text[firstBrace...lastBrace]
-        let json = String(jsonSubstring)
-        // Verify it's valid JSON
-        guard let data = json.data(using: .utf8),
-              (try? JSONSerialization.jsonObject(with: data)) != nil else {
-            return nil
-        }
-        return json
     }
 
     /// Icon 3 - Envelope+Lock: encrypt typed message
     @objc private func encryptTapped() {
-        Logger.log("[ENC_BTN] ========== ENCRYPT BUTTON TAPPED ==========")
-        guard let contact = chosenContact else {
-            Logger.log("[ENC_BTN] No contact chosen!")
+        guard chosenContact != nil else {
             flashInfo("Select a contact first")
             return
         }
-        let text = inputField.text
-        guard !text.isEmpty else {
-            Logger.log("[ENC_BTN] Empty message!")
+        guard !inputField.text.isEmpty else {
             flashInfo("Type a message first")
             return
         }
-        Logger.log("[ENC_BTN] Encrypting \"\(text)\" for \(contact.displayName), encoding=\(currentEncodingMode.rawValue)")
-
-        guard let envelope = SignalProtocolManager.shared.encrypt(message: text, for: contact) else {
-            Logger.log("[ENC_BTN] ERROR: encrypt() returned nil!")
-            flashInfo("Encryption failed")
-            return
-        }
-        Logger.log("[ENC_BTN] Encryption OK. Encoding with \(currentEncodingMode.rawValue)...")
-
-        do {
-            let encoded = try currentEncodingMode.encoder.encode(envelope)
-            Logger.log("[ENC_BTN] Encoded length=\(encoded.count) chars")
-            Logger.log("[ENC_BTN] Encoded first 300: \(String(encoded.prefix(300)))")
-            UIPasteboard.general.string = encoded
-            delegate?.insertIntoHost(encoded)
-            inputField.text = ""
-            deactivateSecretInput()
-            flashInfo("Encrypted & copied")
-            Logger.log("[ENC_BTN] ========== ENCRYPT BUTTON DONE ==========")
-        } catch {
-            Logger.log("[ENC_BTN] ERROR: Encoding failed: \(error)")
-            flashInfo("Encoding failed")
-        }
+        guard let operation = startOperation(deactivateInput: true, usesClipboard: true) else { return }
+        guard let contact = chosenContact else { abort(operation); return }
+        send(.encrypt(text: inputField.text, to: contactID(contact), encoding: currentEncodingMode),
+             operation: operation)
     }
 
     /// Long press on encrypt icon -> toggle encoding mode
@@ -1094,85 +1158,6 @@ v4.0.0
     }
 
     // -----------------------------------------------------------------------
-    // MARK: - Decrypt logic
-    // -----------------------------------------------------------------------
-
-    private func decodeAuto(_ text: String) throws -> MessageEnvelope {
-        Logger.log("[DECODE] ========== decodeAuto ==========")
-        Logger.log("[DECODE] Input length=\(text.count) chars")
-
-        // 1. Try RAW (JSON) first -- most common for invites
-        Logger.log("[DECODE] Trying RAW (JSON)...")
-        do {
-            let envelope = try RawEncoder().decode(text)
-            Logger.log("[DECODE] RAW decode SUCCESS! hasPreKey=\(envelope.preKeyResponse != nil), hasCiphertext=\(envelope.ciphertextMessage != nil)")
-            return envelope
-        } catch {
-            Logger.log("[DECODE] RAW decode failed: \(error)")
-        }
-
-        // 2. Try FairyTale (invisible unicode chars)
-        let hasInvisible = text.unicodeScalars.contains {
-            $0.value == 0x200B || $0.value == 0x200C || $0.value == 0x200D
-            || $0.value == 0x2060 || $0.value == 0xFEFF || $0.value == 0x061C
-            || ($0.value >= 0x2061 && $0.value <= 0x2064)
-            || ($0.value >= 0x206A && $0.value <= 0x206F)
-        }
-        Logger.log("[DECODE] Has invisible chars: \(hasInvisible)")
-        if hasInvisible {
-            Logger.log("[DECODE] Trying FairyTale...")
-            do {
-                let envelope = try FairyTaleEncoder().decode(text)
-                Logger.log("[DECODE] FairyTale decode SUCCESS! hasPreKey=\(envelope.preKeyResponse != nil), hasCiphertext=\(envelope.ciphertextMessage != nil)")
-                return envelope
-            } catch {
-                Logger.log("[DECODE] FairyTale decode failed: \(error)")
-            }
-        }
-
-        // 3. Try Base64
-        Logger.log("[DECODE] Trying Base64...")
-        do {
-            let envelope = try Base64MessageEncoder().decode(text)
-            Logger.log("[DECODE] Base64 decode SUCCESS! hasPreKey=\(envelope.preKeyResponse != nil), hasCiphertext=\(envelope.ciphertextMessage != nil)")
-            return envelope
-        } catch {
-            Logger.log("[DECODE] Base64 decode failed: \(error)")
-        }
-
-        // None worked -- throw with the raw decoder error for diagnostics
-        Logger.log("[DECODE] ALL DECODERS FAILED! Throwing raw decoder error")
-        return try RawEncoder().decode(text)
-    }
-
-    private func decryptAndShow(envelope: MessageEnvelope, sender: Contact) {
-        Logger.log("[DECRYPT_SHOW] Decrypting and showing message from \(sender.displayName)...")
-        Logger.log("[DECRYPT_SHOW] sender addr=\(sender.signalProtocolAddressName), devId=\(sender.deviceId)")
-        Logger.log("[DECRYPT_SHOW] envelope ciphertextType=\(envelope.ciphertextType), ciphertextSize=\(envelope.ciphertextMessage?.count ?? 0)")
-        do {
-            let msg = try SignalProtocolManager.shared.decrypt(envelope: envelope, from: sender)
-            Logger.log("[DECRYPT_SHOW] SUCCESS! Decrypted: \"\(msg)\"")
-            updateInfoForChosenContact()
-            flashInfo("Decrypted from \(sender.displayName)")
-            // Auto-open chat to see the message
-            reloadMessages(for: sender)
-            showView(.messages)
-        } catch {
-            Logger.error("[DECRYPT_SHOW] FAILED: \(error)")
-            let errMsg = "\(error)"
-            if errMsg.contains("session") || errMsg.contains("Session") {
-                flashInfo("Decrypt error: no session. Both reset & re-invite")
-            } else if errMsg.contains("PreKey") || errMsg.contains("prekey") {
-                flashInfo("Decrypt error: bad prekey. Both reset & re-invite")
-            } else if errMsg.contains("identity") || errMsg.contains("Identity") {
-                flashInfo("Decrypt error: identity mismatch. Both reset")
-            } else {
-                flashInfo("Decrypt failed: \(String(errMsg.prefix(40)))")
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
     // MARK: - View 1 Actions (Add Contact)
     // -----------------------------------------------------------------------
 
@@ -1181,58 +1166,21 @@ v4.0.0
         firstNameField.text = ""
         lastNameField.text = ""
         addContactInfoLabel.text = "New contact detected — enter a name"
-        showView(.addContact)
+        showView(.addContact, deactivateInput: false)
     }
 
     @objc private func addContactConfirmTapped() {
-        Logger.log("[ADD_CONTACT] ========== ADD CONTACT CONFIRM ==========")
-        deactivateContactFields()
-        let firstName = firstNameField.text.trimmingCharacters(in: .whitespaces)
-        guard !firstName.isEmpty else {
-            Logger.log("[ADD_CONTACT] ERROR: First name is empty!")
+        guard !firstNameField.text.trimmingCharacters(in: .whitespaces).isEmpty else {
             addContactInfoLabel.text = "First name is required"
             return
         }
-        let lastName = lastNameField.text.trimmingCharacters(in: .whitespaces)
-        Logger.log("[ADD_CONTACT] name=\"\(firstName) \(lastName)\"")
-
+        guard let operation = startOperation(deactivateInput: true) else { return }
         guard let envelope = pendingEnvelope else {
-            Logger.log("[ADD_CONTACT] ERROR: No pending envelope!")
-            showView(.main)
+            abort(operation)
             return
         }
-        Logger.log("[ADD_CONTACT] pendingEnvelope: sender=\(envelope.signalProtocolAddressName), devId=\(envelope.deviceId), hasPreKey=\(envelope.preKeyResponse != nil), hasCiphertext=\(envelope.ciphertextMessage != nil)")
-
-        do {
-            let contact = try SignalProtocolManager.shared.addContact(
-                firstName: firstName, lastName: lastName,
-                addressName: envelope.signalProtocolAddressName, deviceId: envelope.deviceId)
-            Logger.log("[ADD_CONTACT] Contact added: \(contact.displayName) addr=\(contact.signalProtocolAddressName) devId=\(contact.deviceId)")
-
-            if envelope.preKeyResponse != nil {
-                Logger.log("[ADD_CONTACT] Processing preKeyResponse from invite...")
-                let ok = SignalProtocolManager.shared.processPreKeyResponse(envelope: envelope, contact: contact)
-                Logger.log("[ADD_CONTACT] processPreKeyResponse result: \(ok)")
-                if ok { flashInfo("Session with \(contact.displayName) created") }
-                else { flashInfo("Session creation FAILED") }
-            }
-
-            chosenContact = contact
-            updateInfoForChosenContact()
-
-            if envelope.ciphertextMessage != nil {
-                Logger.log("[ADD_CONTACT] Envelope also has ciphertext, decrypting...")
-                decryptAndShow(envelope: envelope, sender: contact)
-            }
-        } catch {
-            Logger.log("[ADD_CONTACT] ERROR: \(error)")
-            addContactInfoLabel.text = "Error: \(error.localizedDescription)"
-            return
-        }
-
-        pendingEnvelope = nil
-        Logger.log("[ADD_CONTACT] ========== ADD CONTACT DONE ==========")
-        if currentMode == .addContact { showView(.main) }
+        send(.acceptInvite(envelope: envelope, firstName: firstNameField.text, lastName: lastNameField.text),
+             operation: operation)
     }
 
     @objc private func addContactCancelTapped() {
@@ -1245,7 +1193,7 @@ v4.0.0
     // -----------------------------------------------------------------------
 
     private func reloadContactList() {
-        contactListData = SignalProtocolManager.shared.contacts
+        contactListData = snapshot?.isInitialized == true ? snapshot?.contacts ?? [] : []
         contactTableView.reloadData()
     }
 
@@ -1253,7 +1201,6 @@ v4.0.0
 
     @objc private func contactListInviteTapped() {
         sendInvite()
-        showView(.main)
     }
 
     private func selectContact(_ contact: Contact) {
@@ -1263,49 +1210,26 @@ v4.0.0
     }
 
     private func removeContact(_ contact: Contact) {
-        SignalProtocolManager.shared.removeContact(contact)
-        if chosenContact == contact {
-            chosenContact = nil
-            infoLabel.text = "No contact chosen"
-        }
-        reloadContactList()
+        guard let operation = startOperation(deactivateInput: true) else { return }
+        send(.removeContact(contactID(contact)), operation: operation)
     }
 
     private func verifyContact(_ contact: Contact) {
-        chosenContact = contact
-        loadFingerprint(for: contact)
-        showView(.verify)
+        guard let operation = startOperation(deactivateInput: true) else { return }
+        send(.fingerprint(contactID(contact)), operation: operation)
     }
 
     private func sendInvite() {
-        Logger.log("[SEND_INVITE] ========== SENDING INVITE ==========")
-        Logger.log("[SEND_INVITE] encoding=\(currentEncodingMode.rawValue)")
-        guard let envelope = SignalProtocolManager.shared.createPreKeyResponseEnvelope() else {
-            Logger.log("[SEND_INVITE] ERROR: createPreKeyResponseEnvelope returned nil!")
-            flashInfo("Could not create invite")
-            return
-        }
-        Logger.log("[SEND_INVITE] Envelope created: sender=\(envelope.signalProtocolAddressName), devId=\(envelope.deviceId)")
-        do {
-            let encoded = try currentEncodingMode.encoder.encode(envelope)
-            Logger.log("[SEND_INVITE] Encoded invite length=\(encoded.count) chars")
-            Logger.log("[SEND_INVITE] First 300 chars: \(String(encoded.prefix(300)))")
-            UIPasteboard.general.string = encoded
-            delegate?.insertIntoHost(encoded)
-            flashInfo("Invite copied & sent")
-            Logger.log("[SEND_INVITE] ========== INVITE SENT OK ==========")
-        } catch {
-            Logger.log("[SEND_INVITE] ERROR: Encoding failed: \(error)")
-            flashInfo("Invite failed")
-        }
+        guard let operation = startOperation(deactivateInput: true, usesClipboard: true) else { return }
+        send(.invite(encoding: currentEncodingMode), operation: operation)
     }
 
     // -----------------------------------------------------------------------
     // MARK: - View 3 Actions (Messages)
     // -----------------------------------------------------------------------
 
-    private func reloadMessages(for contact: Contact) {
-        messagesData = SignalProtocolManager.shared.getMessages(for: contact)
+    private func displayMessages(_ messages: [StorageMessage], for contact: Contact) {
+        messagesData = messages
         messagesInfoLabel.text = "Chat: \(contact.displayName)"
         messagesTableView.reloadData()
         if !messagesData.isEmpty {
@@ -1317,10 +1241,9 @@ v4.0.0
     @objc private func messagesBackTapped() { showView(.main) }
 
     @objc private func messagesDeleteTapped() {
-        guard let contact = chosenContact else { return }
-        SignalProtocolManager.shared.deleteMessages(for: contact)
-        reloadMessages(for: contact)
-        flashInfo("History deleted")
+        guard let operation = startOperation(deactivateInput: true) else { return }
+        guard let contact = chosenContact else { abort(operation); return }
+        send(.deleteMessages(contactID(contact)), operation: operation)
     }
 
     // -----------------------------------------------------------------------
@@ -1329,39 +1252,23 @@ v4.0.0
 
     @objc private func helpBackTapped() { showView(.main) }
 
-    private func loadFingerprint(for contact: Contact) {
-        verifyInfoLabel.text = "Compare with \(contact.displayName)'s device"
-        guard let groups = SignalProtocolManager.shared.generateFingerprint(for: contact) else {
-            for lbl in codeLabels { lbl.text = "-----" }
-            return
-        }
-        for (i, lbl) in codeLabels.enumerated() {
-            lbl.text = i < groups.count ? groups[i] : "-----"
-        }
-    }
-
     @objc private func verifyBackTapped() { showView(.contactList) }
 
     @objc private func verifyConfirmTapped() {
-        guard let contact = chosenContact else { return }
-        SignalProtocolManager.shared.verifyContact(contact)
-        reloadContactList()
-        showView(.contactList)
+        guard let operation = startOperation(deactivateInput: true) else { return }
+        guard let contact = chosenContact else { abort(operation); return }
+        send(.verifyContact(contactID(contact)), operation: operation)
     }
 
     // -----------------------------------------------------------------------
     // MARK: - Helpers
     // -----------------------------------------------------------------------
 
-    private func findContact(for envelope: MessageEnvelope) -> Contact? {
-        SignalProtocolManager.shared.contacts.first {
-            $0.signalProtocolAddressName == envelope.signalProtocolAddressName
-                && $0.deviceId == envelope.deviceId
-        }
-    }
-
     private func updateInfoForChosenContact() {
-        if let c = chosenContact {
+        if snapshot?.isInitialized == false {
+            infoLabel.text = "Protocol unavailable"
+            infoLabel.accessibilityValue = infoLabel.text
+        } else if let c = chosenContact {
             let text = "Contact: \(c.displayName)" + (c.verified ? " [verified]" : "")
             infoLabel.text = text
             infoLabel.accessibilityValue = text
@@ -1369,6 +1276,20 @@ v4.0.0
             infoLabel.text = "No contact chosen"
             infoLabel.accessibilityValue = "No contact chosen"
         }
+    }
+
+    private func flashOperationError(_ message: String) {
+        let label: UILabel
+        switch currentMode {
+        case .main: flashInfo(message); return
+        case .addContact: label = addContactInfoLabel
+        case .contactList: label = contactListInfoLabel
+        case .messages: label = messagesInfoLabel
+        case .help: label = helpInfoLabel
+        case .verify: label = verifyInfoLabel
+        }
+        label.text = message
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
 
     private func flashInfo(_ msg: String) {
@@ -1444,7 +1365,7 @@ extension E2EEStripView: UITableViewDataSource, UITableViewDelegate {
         if tableView === messagesTableView {
             let cell = tableView.dequeueReusableCell(withIdentifier: MessageCell.reuseId, for: indexPath) as! MessageCell
             let msg = messagesData[indexPath.row]
-            let isOwn = (msg.senderUUID == SignalProtocolManager.shared.accountName)
+            let isOwn = (msg.senderUUID == snapshot?.accountName)
             cell.configure(message: msg, isOwn: isOwn)
             return cell
         }

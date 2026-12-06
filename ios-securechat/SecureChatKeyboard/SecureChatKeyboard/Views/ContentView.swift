@@ -2,11 +2,18 @@ import SwiftUI
 
 /// Main view of the containing app.
 /// Guides the user through setup and provides access to settings.
+@MainActor
 struct ContentView: View {
 
     @State private var isKeyboardEnabled = false
     @State private var isFullAccessGranted = false
-    @State private var protocolInitialized = false
+    @State private var protocolSnapshot = SignalSnapshot(
+        isInitialized: false, accountName: nil, deviceId: nil, contacts: [], messageCount: 0
+    )
+    @State private var isProtocolBusy = false
+    @State private var protocolError: String?
+    @State private var isDiagnosticRunning = false
+    @State private var hasRunLaunchDiagnostic = false
     @State private var showTestResult = false
     @State private var testResult: E2EProtocolTest.TestResult?
     @State private var showResetConfirmation = false
@@ -36,7 +43,7 @@ struct ContentView: View {
                         step: 3,
                         title: "Protocol Initialized",
                         description: "Signal Protocol keys are generated automatically on first use.",
-                        isCompleted: protocolInitialized
+                        isCompleted: protocolSnapshot.isInitialized
                     )
 
                     Button("Open Settings") {
@@ -45,6 +52,15 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
+                    if isProtocolBusy {
+                        Text("Account operation in progress...")
+                            .font(.caption)
+                    }
+                    if let protocolError {
+                        Text(protocolError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 } header: {
                     Text("Setup")
                 } footer: {
@@ -64,16 +80,16 @@ struct ContentView: View {
 
                 // MARK: - Account Section
                 Section {
-                    if let name = SignalProtocolManager.shared.accountName {
+                    if let name = protocolSnapshot.accountName {
                         InfoRow(title: "Account UUID", value: String(name.prefix(8)) + "...")
                     }
                     InfoRow(
                         title: "Contacts",
-                        value: "\(SignalProtocolManager.shared.contacts.count)"
+                        value: "\(protocolSnapshot.contacts.count)"
                     )
                     InfoRow(
                         title: "Messages",
-                        value: "\(SignalProtocolManager.shared.messages.count)"
+                        value: "\(protocolSnapshot.messageCount)"
                     )
                 } header: {
                     Text("Account")
@@ -81,17 +97,17 @@ struct ContentView: View {
 
                 // MARK: - Protocol Test
                 Section {
-                    Button("Run E2E Protocol Test") {
-                        testResult = E2EProtocolTest.run()
-                        showTestResult = true
+                    Button(isDiagnosticRunning ? "Checking local PQ..." : "Run Local PQ Diagnostic") {
+                        runDiagnostic()
                     }
+                    .disabled(isDiagnosticRunning)
 
                     if showTestResult, let result = testResult {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Image(systemName: result.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
                                     .foregroundStyle(result.passed ? .green : .red)
-                                Text(result.passed ? "ALL TESTS PASSED" : "TESTS FAILED")
+                                Text(result.passed ? "ALL CHECKS PASSED" : "DIAGNOSTIC FAILED")
                                     .fontWeight(.bold)
                                     .font(.caption)
                             }
@@ -112,10 +128,12 @@ struct ContentView: View {
                     Button("Reset All Data", role: .destructive) {
                         showResetConfirmation = true
                     }
+                    .disabled(isProtocolBusy)
 
                     Button("Full Factory Reset (Keychain + Storage)", role: .destructive) {
                         showFullResetConfirmation = true
                     }
+                    .disabled(isProtocolBusy)
 
                     if let msg = resetStatusMessage {
                         Text(msg)
@@ -130,10 +148,8 @@ struct ContentView: View {
                 .alert("Reset All Data?", isPresented: $showResetConfirmation) {
                     Button("Cancel", role: .cancel) {}
                     Button("Reset", role: .destructive) {
-                        try? SignalStoreManager.shared.wipeAll()
-                        SignalProtocolManager.shared.initialize()
-                        protocolInitialized = true
-                        resetStatusMessage = "All data reset. New identity created."
+                        submitAccountOperation(.resetConfirmed(.allData),
+                                               successMessage: "All data reset. New identity created.")
                     }
                 } message: {
                     Text("This will delete all encryption keys, contacts, and message history. A new identity will be generated. This cannot be undone.")
@@ -141,16 +157,8 @@ struct ContentView: View {
                 .alert("Full Factory Reset?", isPresented: $showFullResetConfirmation) {
                     Button("Cancel", role: .cancel) {}
                     Button("Factory Reset", role: .destructive) {
-                        // 1. Wipe all Signal Protocol data
-                        try? SignalStoreManager.shared.wipeAll()
-                        // 2. Wipe the encryption master key from Keychain
-                        try? KeychainHelper.shared.delete(forKey: "storage.masterEncryptionKey")
-                        // 3. Wipe entire Keychain for our service (catches any residual data)
-                        try? KeychainHelper.shared.deleteAll()
-                        // 4. Re-initialize with fresh identity and fresh encryption key
-                        SignalProtocolManager.shared.initialize()
-                        protocolInitialized = true
-                        resetStatusMessage = "Factory reset complete. All data wiped, new identity created."
+                        submitAccountOperation(.resetConfirmed(.factory),
+                                               successMessage: "Factory reset complete. New identity created.")
                     }
                 } message: {
                     Text("This will completely wipe ALL data including the iOS Keychain entries and the storage encryption key. Use this if sessions are corrupted after a reinstall. This cannot be undone.")
@@ -173,20 +181,50 @@ struct ContentView: View {
     }
 
     private func checkStatus() {
-        // Check if protocol is initialized
-        SignalProtocolManager.shared.reloadAccount()
-        protocolInitialized = SignalProtocolManager.shared.isInitialized
+        submitAccountOperation(.reload)
 
-        // Auto-run E2E test if launched with -RUN_E2E_TEST flag
-        if ProcessInfo.processInfo.arguments.contains("-RUN_E2E_TEST") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                testResult = E2EProtocolTest.run()
-                showTestResult = true
-            }
+        // The launch flag now runs only the disposable diagnostic, once per view.
+        if !hasRunLaunchDiagnostic, ProcessInfo.processInfo.arguments.contains("-RUN_E2E_TEST") {
+            hasRunLaunchDiagnostic = true
+            runDiagnostic()
         }
 
         // Note: There is no API to programmatically check if our keyboard extension
         // is enabled or has full access. The user must verify manually.
+    }
+
+    private func submitAccountOperation(_ request: SignalRequest, successMessage: String? = nil) {
+        guard !isProtocolBusy else { return }
+        isProtocolBusy = true
+        protocolError = nil
+        resetStatusMessage = nil
+        SignalProtocolService.shared.submit(request) { reply in
+            protocolSnapshot = reply.snapshot
+            isProtocolBusy = false
+            switch reply.result {
+            case .success(.done):
+                guard reply.snapshot.isInitialized else {
+                    protocolError = SignalServiceError.notInitialized.localizedDescription
+                    return
+                }
+                resetStatusMessage = successMessage
+            case .success:
+                protocolError = "Unexpected account response."
+            case .failure(let error):
+                protocolError = error.localizedDescription
+            }
+        }
+    }
+
+    private func runDiagnostic() {
+        guard !isDiagnosticRunning else { return }
+        isDiagnosticRunning = true
+        showTestResult = false
+        E2EProtocolTest.runAsync { result in
+            testResult = result
+            showTestResult = true
+            isDiagnosticRunning = false
+        }
     }
 }
 

@@ -12,11 +12,13 @@ struct KeyboardDestinationTests {
     private final class Delegate: E2EEStripDelegate {
         var destinationChanges = 0
         var contextChanges = 0
+        var canBeginOperation: Bool { false }
+        func deliveryContext() -> KeyboardDeliveryContext? { nil }
+        func isDeliveryContextCurrent(_ context: KeyboardDeliveryContext) -> Bool { false }
         func beginOperation() -> KeyboardDeliveryGate.Ticket? { nil }
         func isOperationCurrent(_ ticket: KeyboardDeliveryGate.Ticket) -> Bool { false }
         func finishOperation(_ ticket: KeyboardDeliveryGate.Ticket, inserting text: String?) -> Bool { false }
         func contextDidChange() { contextChanges += 1 }
-        func insertIntoHost(_ text: String) {}
         func requestHeightChange(expanded: Bool) {}
         func inputDestinationDidChange() { destinationChanges += 1 }
     }

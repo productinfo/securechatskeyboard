@@ -52,3 +52,9 @@ struct KeyboardDeliveryGate {
         return valid
     }
 }
+
+/// Read-only post-delivery context; it does not reopen or validate a consumed ticket.
+struct KeyboardDeliveryContext: Equatable {
+    let documentID: UUID
+    let observation: UUID
+}

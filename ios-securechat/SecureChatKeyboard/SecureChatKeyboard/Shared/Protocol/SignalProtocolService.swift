@@ -43,7 +43,7 @@ enum SignalResponse {
     case fingerprint(contact: Contact, groups: [String])
 }
 
-enum SignalServiceError: Error, Equatable {
+enum SignalServiceError: LocalizedError, Equatable {
     case notInitialized, reloadFailed
     case invalidContact, duplicateContact, unknownContact
     case invalidInput(String), invalidEnvelope(String)
@@ -52,6 +52,28 @@ enum SignalServiceError: Error, Equatable {
     case encryptionFailed, decryptionFailed(String)
     case codecFailed(String), fingerprintUnavailable
     case resetFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notInitialized: return "Account unavailable. Check storage access before retrying."
+        case .reloadFailed: return "The account could not be loaded. Existing data was not reset."
+        case .invalidContact: return "Invalid contact details."
+        case .duplicateContact: return "This contact already exists."
+        case .unknownContact: return "Contact unavailable. Select a current contact."
+        case .invalidInput: return "Invalid or empty input."
+        case .invalidEnvelope: return "Invalid message envelope."
+        case .missingPostQuantumKey: return "Required post-quantum key data is missing."
+        case .invalidBundleKey: return "Invalid pre-key data."
+        case .invalidBundleSignature: return "Invalid pre-key signature."
+        case .inviteFailed: return "Could not create an invitation."
+        case .bundleFailed: return "Could not establish the post-quantum session."
+        case .encryptionFailed: return "Encryption failed."
+        case .decryptionFailed: return "Decryption failed."
+        case .codecFailed: return "Message encoding or decoding failed."
+        case .fingerprintUnavailable: return "Verification code unavailable."
+        case .resetFailed: return "Reset failed. Data may have been partially removed; account access is blocked."
+        }
+    }
 }
 
 /// Success describes the current in-memory result, not a durable transaction.
@@ -66,7 +88,7 @@ protocol SignalProtocolBackend: AnyObject {
     func handle(_ request: SignalRequest) -> SignalReply
 }
 
-/// Prepared owner: do not activate alongside legacy direct manager consumers.
+/// Serial owner of protocol state. UI callers exchange value requests, replies and snapshots.
 final class SignalProtocolService {
     static let shared = SignalProtocolService { queue in
         StoredSignalBackend(queue: queue, store: .shared, eraseFactoryKeys: {

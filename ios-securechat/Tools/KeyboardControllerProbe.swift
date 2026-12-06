@@ -2,22 +2,17 @@ import UIKit
 
 // Compile with KeyboardViewController.swift, KeyboardView.swift, KeyboardHitRegions.swift,
 // KeyboardPressState.swift and KeyboardDeliveryGate.swift.
-// The E2EE strip, protocol backend and document proxy below are disposable test doubles.
+// The E2EE strip and document proxy below are disposable test doubles.
 // This probe never loads the real manager, Keychain, App Group or a host document.
 @MainActor
-final class SignalProtocolManager {
-    static let shared = SignalProtocolManager()
-    private(set) var reloads = 0
-    func reloadAccount() { reloads += 1 }
-}
-
-@MainActor
 protocol E2EEStripDelegate: AnyObject {
+    var canBeginOperation: Bool { get }
+    func deliveryContext() -> KeyboardDeliveryContext?
+    func isDeliveryContextCurrent(_ context: KeyboardDeliveryContext) -> Bool
     func beginOperation() -> KeyboardDeliveryGate.Ticket?
     func isOperationCurrent(_ ticket: KeyboardDeliveryGate.Ticket) -> Bool
     func finishOperation(_ ticket: KeyboardDeliveryGate.Ticket, inserting text: String?) -> Bool
     func contextDidChange()
-    func insertIntoHost(_ text: String)
     func requestHeightChange(expanded: Bool)
     func inputDestinationDidChange()
 }
@@ -26,6 +21,8 @@ final class E2EEStripView: UIView {
     weak var delegate: E2EEStripDelegate?
     var isInternalInputActive = false
     private(set) var draft = ""
+    private(set) var reloads = 0
+    func reloadAccount() { reloads += 1 }
     func secretInsertText(_ text: String) { draft += text }
     func secretDeleteBackward() { if !draft.isEmpty { draft.removeLast() } }
     func deactivateAllInput() { isInternalInputActive = false }
@@ -65,6 +62,8 @@ struct KeyboardControllerProbe {
     static func main() {
         let controller = Controller()
         controller.loadViewIfNeeded()
+        let builtStrip = controller.inputView?.subviews.compactMap { $0 as? E2EEStripView }.first
+        precondition(builtStrip?.reloads == 0)
         controller.viewWillAppear(false)
         guard let keyboard = controller.inputView?.subviews.compactMap({ $0 as? KeyboardView }).first,
               let strip = controller.inputView?.subviews.compactMap({ $0 as? E2EEStripView }).first else {
@@ -77,13 +76,15 @@ struct KeyboardControllerProbe {
         let delete = point("Delete", in: keyboard)
         let first = NSObject(), second = NSObject(), third = NSObject()
         let a = ObjectIdentifier(first), b = ObjectIdentifier(second), c = ObjectIdentifier(third)
-        precondition(SignalProtocolManager.shared.reloads == 1)
+        precondition(strip.reloads == 1)
 
         strip.isInternalInputActive = true
         controller.insertText("secret")
         precondition(strip.draft == "secret" && controller.document.text.isEmpty)
         keyboard.textPressBegan(id: a, at: q)
-        controller.insertIntoHost("ciphertext")
+        precondition(!controller.canBeginOperation && controller.beginOperation() == nil)
+        controller.inputDestinationDidChange()
+        precondition(controller.finishOperation(begin(controller), inserting: "ciphertext"))
         keyboard.textPressEnded(id: a, at: q)
         precondition(strip.draft == "secret" && controller.document.text == "ciphertext")
         strip.isInternalInputActive = false
@@ -192,7 +193,7 @@ struct KeyboardControllerProbe {
         precondition(strip.draft == "secret")
         print("PASS: real controller + keyboard discard stale text/delete, whole batches and same-event sub-batches; reject pending ticks/links, allow fresh events, route ciphertext and cancel changed destinations.")
         checkDelivery()
-        print("Uses fake protocol, strip and document proxy; stable touch IDs, not physical touches or a real host.")
+        print("Uses a fake strip and document proxy; no protocol backend. Stable touch IDs, not physical touches or a real host.")
     }
 
     private static func checkDelivery() {
@@ -272,7 +273,7 @@ struct KeyboardControllerProbe {
         // Own edits must invalidate before the proxy is called, not only after callbacks arrive.
         let edits: [() -> Void] = [
             { controller.insertText("typed") }, { controller.deleteBackward() },
-            { controller.insertNewline() }, { controller.insertIntoHost("legacy") }
+            { controller.insertNewline() }
         ]
         for edit in edits {
             let ticket = begin(controller)

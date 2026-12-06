@@ -1,15 +1,13 @@
 import Foundation
 import LibSignalClient
 
-/// Main Signal Protocol manager — singleton that handles all E2EE operations.
+/// Synchronous Signal manager. Production access belongs to SignalProtocolService's serial queue.
 /// This is the iOS equivalent of Android's SignalProtocolMain.java.
 ///
 /// Uses LibSignalClient free functions (signalEncrypt, signalDecrypt, processPreKeyBundle)
 /// with InMemorySignalProtocolStore for session/key management and our custom
 /// SignalStoreManager for persistent storage (Keychain + App Group files).
 final class SignalProtocolManager {
-
-    static let shared = SignalProtocolManager()
 
     private let store: SignalStoreManager
 
@@ -24,10 +22,6 @@ final class SignalProtocolManager {
     private(set) var messages: [StorageMessage] = []
     private(set) var metadata: PreKeyMetadata = PreKeyMetadata()
     private(set) var isInitialized: Bool = false
-
-    private convenience init() {
-        self.init(store: .shared)
-    }
 
     init(store: SignalStoreManager) {
         self.store = store

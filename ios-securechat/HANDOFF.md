@@ -16,7 +16,8 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
 
 ## Estado actual
 
-**Fase 1 validada en laboratorio; fase 2 en curso; fase 3 sin implementar.**
+**Fase 1 validada en laboratorio; fase 2 implementada y validada automáticamente,
+pendiente de prueba manual; fase 3 sin implementar.**
 
 - iOS anterior: libsignal **0.87.1**, identificado en el binario FFI.
 - Android actual: `org.signal:libsignal-android:0.86.5`.
@@ -37,9 +38,10 @@ Actualizado: 2026-12-06. Rama de trabajo: `main`. Base: `a320a78`.
   **0.109.1** y sus Info.plist conservan mínimo **iOS 16.0**.
 - Validadas la lectura comprobada de cuenta, restauración antes de activar
   E2EE y protección frente a recreación de identidad por fallos de lectura.
-- Suite del último checkpoint validado: **95/95 aprobados**. Build Release
-  para dispositivo sin firma repetido y aprobado. Base del propietario
-  serial validada; los consumidores UI todavía siguen síncronos.
+- Suite del último checkpoint validado: **111/111 aprobados**. Build Release
+  para dispositivo sin firma repetido y aprobado. Todos los consumidores UI
+  usan el propietario serial; el singleton raw se ha retirado. Pendiente
+  validar la interacción física, VoiceOver y un host real.
 - La actualización de dependencia y sus tests se separan de los cambios
   de protección de almacenamiento. Base de almacenamiento en `bac0802`;
   conexión de recarga aprobada tras corregir los hallazgos de revisión.
@@ -73,9 +75,10 @@ total con todos los historiales a partir de un solo fixture.
   o desaparecer el teclado.
 - [x] Corregir restricciones de altura y conservar controles accesibles.
 - [x] Separar inserción de teclas de salida cifrada hacia el host.
-- [ ] Sacar carga/E2EE costosa del hilo UI con un propietario serial;
+- [x] Sacar carga/E2EE costosa del hilo UI con un propietario serial;
   impedir resultados tardíos sobre otro documento o borrador.
-- [ ] Pruebas deterministas de geometría/estado y validación manual.
+- [x] Pruebas deterministas de geometría, estado y entrega asíncrona.
+- [ ] Validación manual de pulsaciones, VoiceOver y host real.
 
 Commits previstos: superficie táctil; controles/cancelación; enrutamiento
 y trabajo E2EE. Ajustar el tamaño según lo que sea comprobable por separado.
@@ -643,6 +646,7 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
 
 ### 2026-12-06 — Wrapper asíncrono del diagnóstico aprobado por separado
 
+- Commit: `6ba8081`.
 - `runAsync` ejecuta el diagnóstico desechable en una cola privada y entrega
   una sola respuesta en main; `run()` se conserva para las pruebas existentes.
   La aserción de cola impide ejecutarlo accidentalmente en main.
@@ -660,7 +664,78 @@ xcrun simctl spawn FFA638DC-9CD4-4850-A8C8-5FB2799E6B69 "$ROOT/keyboard-hit-test
   extrayendo solo la clase XCTest para ese harness; la suite Xcode completa
   anterior sí compila y ejecuta el archivo original sin cambios.
 
-### Plan verificado para sacar E2EE del hilo UI (activación pendiente)
+### 2026-12-06 — Integración UI entregada; revisión y corrección pendientes
+
+- Controlador y ambas tiras migrados a solicitudes/snapshots. Carga explícita
+  al aparecer; ningún acceso al manager raw ni codec desde esos consumidores.
+- Preflight antes de desactivar campos, finalización por ticket y posguard
+  de revisión/destino/clipboard después del proxy y del setter. Una entrega
+  duplicada no reproduce el snapshot ni libera el trabajo siguiente.
+- Verificación propia de esta entrega: **108/108 tests**, Release sin firma,
+  probes de hit-test/pulsaciones/controlador y **12/12 escenarios** con
+  tira + controlador + teclado reales; también **12/12** con delegate fake.
+- Los probes usan respuestas del servicio, portapapeles y proxy sintéticos.
+  La liberación de la vista usa owner fake. No prueban multitouch físico,
+  VoiceOver ni el documento de una aplicación de mensajería real.
+- Hallazgo propio antes de aprobar: `flashInfo` solo escribe la etiqueta
+  de la vista principal; al fallar añadir un contacto, ese contenedor está
+  oculto. Los tests comprueban su texto, pero no que el error sea visible.
+  Corregir feedback en el modo actual y añadir regresión de visibilidad.
+- **Sin commit de integración todavía.** Los 108 tests no cubren ese fallo;
+  falta cerrar revisión, corregir y repetir comprobaciones afectadas.
+
+### 2026-12-06 — Integración completa UI aprobada en laboratorio
+
+- Cerrado el único bloqueante de revisión: errores localizados en el panel
+  activo después de reconciliar el snapshot. La limpieza de datos sensibles
+  no oculta el error; se conservan campos y navegación. Las pruebas nuevas
+  comprueban todos los ancestros del label, no solo su texto.
+- Revisión independiente del baseline y de la corrección aprobadas.
+  Verificación propia final: **111/111 tests**, **BUILD SUCCEEDED** Release
+  sin firma, paridad de Shared/Strips y `git diff --check`.
+- Probes propios aprobados: geometría, pulsaciones y controlador; integración
+  con **15/15 escenarios** de tira + controlador + teclado + gate reales,
+  y los mismos **15/15** con delegate fake. Respuestas del servicio,
+  portapapeles y proxy son sintéticos; liberación de vista usa owner fake.
+- Evidencia del último probe:
+  `/private/var/folders/q7/5hp4_n6j443d_3099fzbjnf00000gn/T/opencode/keyboard-service-ui.ipdgBD/correction1/parent-check.log`.
+  El control negativo del trabajador compila la tira anterior y falla
+  exactamente en la aserción de visibilidad; no es un fallo de compilación.
+- App, controlador y tiras usan solicitudes de valor y snapshots; se elimina
+  `SignalProtocolManager.shared`. Carga, crypto, codecs, historial,
+  fingerprint y resets se ejecutan bajo el propietario serial por proceso.
+  El botón/flag de diagnóstico usan el wrapper desechable fuera de main.
+- Reset sigue requiriendo confirmación; un error no anuncia identidad nueva
+  ni éxito. No se ha ejecutado un reset sobre una cuenta real ni cambiado
+  el formato o la exigencia de firmas EC/Kyber.
+- Conservación deliberada: receive no vacía clipboard. Si `changeCount`
+  publica inmediatamente incluso la escritura propia de ciphertext,
+  también se conserva el borrador por seguridad. No hay retry automático.
+- El commit integra todos los consumidores juntos: dividir esta activación
+  dejaría accesos directos y en background sobre el mismo estado mutable.
+  Sin push ni publicación.
+
+### Puerta manual antes de iniciar fase 3
+
+Usar conversación y contactos de prueba; no hace falta resetear cuentas.
+
+- [ ] Escritura rápida con dos dedos, rollover y deslizamiento correctivo:
+  ninguna letra duplicada ni perdida en una secuencia conocida.
+- [ ] Mantener vocales y elegir acentos; borrar con toque corto y mantenido:
+  no aparece primero una letra provisional ni una repetición sobrante.
+- [ ] Cambiar campo interno/host o esconder/reabrir mientras se mantiene una
+  tecla: el gesto anterior no escribe ni borra en el destino nuevo.
+- [ ] Cifrar y, durante la espera, editar el borrador o cambiar de documento/
+  portapapeles: el resultado viejo no borra lo nuevo ni aparece en otro chat.
+- [ ] Entrega normal en una app host: ciphertext en el host, nunca plaintext
+  del campo secreto; error visible sin perder el formulario de contacto.
+- [ ] VoiceOver: navegación, activación de controles y anuncio de errores.
+
+Registrar dispositivo/OS, host, pasos y resultado antes de cerrar fase 2.
+Los probes no sustituyen estas comprobaciones. Coordinación entre procesos,
+persistencia durable y compatibilidad iOS–Android siguen pendientes.
+
+### Arquitectura aplicada para sacar E2EE del hilo UI
 
 - No mover únicamente `reloadAccount` o `encrypt` a una cola global:
   también listas, celdas, logs, app y resets acceden al manager mutable.

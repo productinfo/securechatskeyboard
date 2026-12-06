@@ -28,14 +28,12 @@ class KeyboardViewController: UIInputViewController {
     private var totalHeightConstraint: NSLayoutConstraint!
     private var inputDocumentIdentifier: UUID?
     private var deliveryGate = KeyboardDeliveryGate()
+    private var destinationObservation = UUID()
 
     // MARK: - Lifecycle
 
     override func viewDidLoad() {
         super.viewDidLoad()
-
-        // Initialize the Signal Protocol on first load
-        SignalProtocolManager.shared.reloadAccount()
 
         setupUI()
     }
@@ -43,11 +41,14 @@ class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         synchronizeInputDocument()
+        if !deliveryGate.isVisible { destinationObservation = UUID() }
         deliveryGate.setVisible(true)
         updateKeyAppearance()
+        e2eeStrip?.reloadAccount()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        if deliveryGate.isVisible { destinationObservation = UUID() }
         deliveryGate.setVisible(false)
         keyboardView?.cancelActiveTouches()
         e2eeStrip?.deactivateAllInput()
@@ -87,12 +88,17 @@ class KeyboardViewController: UIInputViewController {
         let current = textDocumentProxy.documentIdentifier
         defer { inputDocumentIdentifier = current }
         guard let previous = inputDocumentIdentifier, previous != current else { return true }
+        destinationObservation = UUID()
         deliveryGate.invalidate()
         keyboardView?.cancelActiveTouches()
         return false
     }
 
     // MARK: - UI Setup
+
+    func makeStrip() -> E2EEStripView {
+        E2EEStripView(frame: .zero)
+    }
 
     private func setupUI() {
         guard let inputView = self.inputView else { return }
@@ -101,7 +107,7 @@ class KeyboardViewController: UIInputViewController {
         inputView.allowsSelfSizing = true
 
         // E2EE Strip (top section)
-        e2eeStrip = E2EEStripView(frame: .zero)
+        e2eeStrip = makeStrip()
         e2eeStrip.translatesAutoresizingMaskIntoConstraints = false
         e2eeStrip.delegate = self
         inputView.addSubview(e2eeStrip)
@@ -233,6 +239,21 @@ extension KeyboardViewController: KeyboardViewDelegate {
 // MARK: - E2EEStripDelegate
 
 extension KeyboardViewController: E2EEStripDelegate {
+    /// Read-only preflight BEFORE deactivating fields, which would otherwise cancel pending input.
+    var canBeginOperation: Bool {
+        deliveryGate.isVisible && !deliveryGate.isBusy && keyboardView?.hasPendingInput != true
+    }
+
+    func deliveryContext() -> KeyboardDeliveryContext? {
+        guard deliveryGate.isVisible, keyboardView?.hasPendingInput != true else { return nil }
+        return KeyboardDeliveryContext(documentID: textDocumentProxy.documentIdentifier,
+                                       observation: destinationObservation)
+    }
+
+    func isDeliveryContextCurrent(_ context: KeyboardDeliveryContext) -> Bool {
+        deliveryContext() == context
+    }
+
     /// Do not start from a draft while a character or delete hold is still pending.
     func beginOperation() -> KeyboardDeliveryGate.Ticket? {
         synchronizeInputDocument()
@@ -262,12 +283,6 @@ extension KeyboardViewController: E2EEStripDelegate {
     func inputDestinationDidChange() {
         deliveryGate.invalidate()
         keyboardView?.cancelActiveTouches()
-    }
-
-    func insertIntoHost(_ text: String) {
-        deliveryGate.invalidate()
-        keyboardView?.cancelActiveTouches()
-        textDocumentProxy.insertText(text)
     }
 
     func requestHeightChange(expanded: Bool) {
